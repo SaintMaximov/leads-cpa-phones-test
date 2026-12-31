@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/domain"
@@ -120,10 +119,7 @@ func (w *Worker) check(ctx context.Context, batch *domain.Batch, dbNow, started 
 		}
 		return
 	}
-	batch.ApplyResults(results)
-	if slices.ContainsFunc(phones, func(phone domain.Phone) bool {
-		return results[phone].TaskStatus() == domain.TaskError
-	}) {
+	if batch.ApplyResults(results) {
 		w.logger.WarnContext(ctx, "advertiser returned incomplete results", "advertiser_id", batch.AdvertiserID)
 	}
 }

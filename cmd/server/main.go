@@ -58,10 +58,10 @@ func run(stop context.Context, cfg config.Config, log *slog.Logger) error {
 		return processing.ReserveBatch(ctx, store, store, after, excluded)
 	}
 	dispatcher := processing.NewDispatcher(reserve, worker.Process, cfg.Workers, cfg.PerAdvertiser, log.With("component", "dispatcher"))
-	maintenanceTx := drainingManager{stop: stop, store: store}
-	finalizer := processing.NewFinalizer(store, maintenanceTx, cfg.AdvertiserTimeout+config.DBTimeout+cfg.Grace, log.With("component", "finalizer"))
-	cleanup := processing.NewCleanup(store, maintenanceTx, cfg.Retention)
 	background := func(admission, execute context.Context) {
+		maintenanceTx := drainingManager{stop: admission, store: store}
+		finalizer := processing.NewFinalizer(store, maintenanceTx, cfg.AdvertiserTimeout+config.DBTimeout+cfg.Grace, log.With("component", "finalizer"))
+		cleanup := processing.NewCleanup(store, maintenanceTx, cfg.Retention)
 		var wg sync.WaitGroup
 		wg.Go(func() { dispatcher.Run(admission, execute) })
 		wg.Go(func() { maintain(admission, execute, finalizer, cleanup, log) })

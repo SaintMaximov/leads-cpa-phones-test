@@ -50,11 +50,14 @@ func (b *Batch) CompleteReserved(status TaskStatus) {
 	}
 }
 
-func (b *Batch) ApplyResults(results map[Phone]Membership) {
+// ApplyResults reports whether any submitted phone lacked a reliable result.
+func (b *Batch) ApplyResults(results map[Phone]Membership) (incomplete bool) {
 	for i := range b.Tasks {
 		task := &b.Tasks[i]
 		if task.Status == TaskReserved {
 			task.Status = results[task.Phone].TaskStatus()
+			incomplete = incomplete || task.Status == TaskError
 		}
 	}
+	return incomplete
 }

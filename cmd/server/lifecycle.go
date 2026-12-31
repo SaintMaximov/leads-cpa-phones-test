@@ -71,7 +71,10 @@ func serve(stop context.Context, listener net.Listener, handler http.Handler, bu
 
 func admit(stop context.Context, gate *sync.RWMutex, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gate.RLock()
+		if !gate.TryRLock() {
+			api.RejectRequest(w)
+			return
+		}
 		defer gate.RUnlock()
 		if stop.Err() != nil {
 			api.RejectRequest(w)

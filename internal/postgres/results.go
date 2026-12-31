@@ -15,13 +15,17 @@ func (s *Store) VerifyReserved(ctx context.Context, batch domain.Batch) ([]bool,
 	}
 	var confirmed []bool
 	var now time.Time
+	// A left join can repeatedly scan every live reservation when the
+	// planner underestimates the size of a newly reserved batch.
 	err := s.DB(ctx).QueryRow(ctx, `SELECT statement_timestamp(), ARRAY(
- SELECT t.check_id IS NOT NULL
- FROM unnest($2::bigint[], $3::integer[]) WITH ORDINALITY AS k(check_id, phone_position, ord)
- LEFT JOIN check_tasks t ON t.check_id = k.check_id AND t.phone_position = k.phone_position
-   AND t.advertiser_id = $1 AND t.status = 'reserved'
- ORDER BY k.ord
- )`, batch.AdvertiserID, ids, positions).Scan(&now, &confirmed)
+		SELECT COALESCE((
+			SELECT true FROM check_tasks t
+			WHERE t.check_id = k.check_id AND t.phone_position = k.phone_position
+			  AND t.advertiser_id = $1 AND t.status = 'reserved'
+		), false)
+		FROM unnest($2::bigint[], $3::integer[]) WITH ORDINALITY AS k(check_id, phone_position, ord)
+		ORDER BY k.ord
+	)`, batch.AdvertiserID, ids, positions).Scan(&now, &confirmed)
 	return confirmed, now, err
 }
 
