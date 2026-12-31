@@ -25,7 +25,8 @@ func NewDispatcher(reserve ReserveFunc, process ProcessFunc, maxWorkers, perAdve
 	return &Dispatcher{reserve: reserve, process: process, maxWorkers: maxWorkers, perAdvertiser: perAdvertiser, log: log}
 }
 
-// Run stops admitting work on stop, but a reservation already in flight belongs to execute.
+// Run stops admitting work on stop but waits for every started worker to return,
+// even when execute is canceled. An in-flight reservation belongs to execute.
 func (d *Dispatcher) Run(stop, execute context.Context) {
 	completed := make(chan int64, d.maxWorkers)
 	counts := make(map[int64]int)
@@ -83,12 +84,7 @@ func (d *Dispatcher) Run(stop, execute context.Context) {
 			}
 		}()
 	}
-	for active > 0 {
-		select {
-		case id := <-completed:
-			release(id)
-		case <-execute.Done():
-			return
-		}
+	for range active {
+		<-completed
 	}
 }

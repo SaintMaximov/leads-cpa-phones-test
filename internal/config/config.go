@@ -35,6 +35,9 @@ func Load() (Config, error) {
 	if c.APIConcurrency < 1 || c.WorkerDBConcurrency < 1 || c.Workers < 1 || c.PerAdvertiser < 1 {
 		return Config{}, errors.New("concurrency limits must be positive")
 	}
+	if c.PerAdvertiser >= c.Workers {
+		return Config{}, errors.New("MAX_PER_ADVERTISER must be less than MAX_WORKERS to leave capacity for other advertisers")
+	}
 	if c.APIConcurrency > int(c.PoolSize)-c.WorkerDBConcurrency-2 || c.PoolSize < 4 {
 		return Config{}, errors.New("DB_MAX_CONNS must cover API and worker concurrency plus two background connections")
 	}

@@ -1,8 +1,9 @@
 package config
 
 import (
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPoolMustLeaveRoomForDispatchAndMaintenance(t *testing.T) {
@@ -13,6 +14,16 @@ func TestPoolMustLeaveRoomForDispatchAndMaintenance(t *testing.T) {
 	_, err := Load()
 	require.Error(t, err)
 	t.Setenv("DB_MAX_CONNS", "7")
+	_, err = Load()
+	require.NoError(t, err)
+}
+
+func TestOneAdvertiserCannotReserveEveryWorker(t *testing.T) {
+	t.Setenv("MAX_WORKERS", "2")
+	t.Setenv("MAX_PER_ADVERTISER", "2")
+	_, err := Load()
+	require.Error(t, err)
+	t.Setenv("MAX_PER_ADVERTISER", "1")
 	_, err = Load()
 	require.NoError(t, err)
 }

@@ -17,12 +17,17 @@ func Limit(next http.Handler, maxRequests int, log *slog.Logger) http.Handler {
 			defer func() { <-slots }()
 			next.ServeHTTP(w, r)
 		default:
-			w.Header().Set("Retry-After", "1")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(unavailable)
+			RejectRequest(w)
 			log.WarnContext(r.Context(), "request rejected at capacity", "component", "api", "request_id", uuid.NewString())
 		}
 	})
+}
+
+// RejectRequest reports that a request could not be admitted.
+func RejectRequest(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(unavailable)
 }

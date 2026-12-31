@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -81,4 +82,49 @@ func TestStopDuringReservation(t *testing.T) {
 	d := NewDispatcher(reserve, work, 1, 1, slog.New(slog.DiscardHandler))
 	d.Run(stop, ctx)
 	require.EqualValues(t, 1, processed.Load())
+}
+
+func TestDispatcherWaitsForCanceledWorkerToReturn(t *testing.T) {
+	execute, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	releaseWorker := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseWorker) })
+	defer release()
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	reserve := func(context.Context, int64, []int64) (*domain.Batch, error) {
+		return &domain.Batch{AdvertiserID: 1}, nil
+	}
+	work := func(ctx context.Context, _ domain.Batch) error {
+		close(started)
+		<-ctx.Done()
+		close(canceled)
+		<-releaseWorker
+		return nil
+	}
+	d := NewDispatcher(reserve, work, 1, 1, slog.New(slog.DiscardHandler))
+	done := make(chan struct{})
+	go func() { d.Run(t.Context(), execute); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not start")
+	}
+	cancel()
+	select {
+	case <-canceled:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not receive cancellation")
+	}
+	select {
+	case <-done:
+		t.Fatal("dispatcher returned while its worker was still running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("dispatcher did not return after its worker finished")
+	}
 }

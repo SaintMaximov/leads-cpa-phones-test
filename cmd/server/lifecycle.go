@@ -5,7 +5,10 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"sync"
 	"time"
+
+	"github.com/SaintMaximov/leads-cpa-phones-test/internal/api"
 )
 
 // Admission stops at the signal. Already admitted HTTP requests and workers share
@@ -15,42 +18,65 @@ func serve(stop context.Context, listener net.Listener, handler http.Handler, bu
 	defer stopAdmission()
 	execute, abort := context.WithCancel(context.Background())
 	defer abort()
+
+	var gate sync.RWMutex
 	server := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
+		Handler:           admit(admission, &gate, handler),
+		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
 		BaseContext: func(net.Listener) context.Context { return execute },
 	}
-	workersDone := make(chan struct{})
-	go func() { defer close(workersDone); background(admission, execute) }()
+
+	poolDone := make(chan struct{})
+	go func() {
+		background(admission, execute)
+		<-admission.Done()
+		// An admitted handler holds a read lock until its last use of the pool.
+		gate.Lock()
+		closePool()
+		gate.Unlock()
+		close(poolDone)
+	}()
 	exited := make(chan error, 1)
 	go func() { exited <- server.Serve(listener); stopAdmission() }()
 	<-admission.Done()
 	deadline, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	drained := make(chan error, 1)
+	httpDone := make(chan error, 1)
 	go func() {
 		err := server.Shutdown(deadline)
-		if err != nil {
-			drained <- err
-			return
-		}
-		if serveErr := <-exited; !errors.Is(serveErr, http.ErrServerClosed) {
-			err = serveErr
-		}
-		<-workersDone
-		closePool()
-		drained <- err
-	}()
-	select {
-	case err := <-drained:
 		if err != nil {
 			abort()
 			_ = server.Close()
 		}
-		return err
+		if serveErr := <-exited; err == nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			err = serveErr
+		}
+		httpDone <- err
+	}()
+
+	var err error
+	select {
+	case err = <-httpDone:
 	case <-deadline.Done():
-		abort()
-		_ = server.Close()
 		return deadline.Err()
 	}
+	select {
+	case <-poolDone:
+		return err
+	case <-deadline.Done():
+		return deadline.Err()
+	}
+}
+
+func admit(stop context.Context, gate *sync.RWMutex, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gate.RLock()
+		defer gate.RUnlock()
+		if stop.Err() != nil {
+			api.RejectRequest(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

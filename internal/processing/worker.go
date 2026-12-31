@@ -39,12 +39,12 @@ func (w *Worker) Process(ctx context.Context, batch domain.Batch) error {
 	if len(batch.Tasks) == 0 {
 		return nil
 	}
-	phones, verifyErr := w.prepare(ctx, &batch)
+	dbNow, started, verifyErr := w.verify(ctx, &batch)
 	if verifyErr != nil {
 		batch.CompleteReserved(domain.TaskError)
 		verifyErr = fmt.Errorf("verify reservations: %w", verifyErr)
-	} else if len(phones) > 0 {
-		w.check(ctx, &batch, phones)
+	} else {
+		w.check(ctx, &batch, dbNow, started)
 	}
 	saveErr := w.withDB(ctx, func(ctx context.Context) error {
 		return w.store.SaveResults(ctx, batch)
@@ -55,38 +55,57 @@ func (w *Worker) Process(ctx context.Context, batch domain.Batch) error {
 	return verifyErr
 }
 
-func (w *Worker) prepare(ctx context.Context, batch *domain.Batch) ([]domain.Phone, error) {
+func (w *Worker) verify(ctx context.Context, batch *domain.Batch) (time.Time, time.Time, error) {
 	var reserved []bool
-	var now, started time.Time
+	var dbNow, started time.Time
 	if err := w.withDB(ctx, func(ctx context.Context) error {
 		started = time.Now()
 		var err error
-		reserved, now, err = w.store.VerifyReserved(ctx, *batch)
+		reserved, dbNow, err = w.store.VerifyReserved(ctx, *batch)
 		return err
 	}); err != nil {
-		return nil, err
+		return time.Time{}, time.Time{}, err
 	}
 	for i, confirmed := range reserved {
 		if !confirmed {
 			batch.Tasks[i].Status = domain.TaskError
 		}
 	}
-	// Use database time for deadlines and conservatively include the full round trip.
-	return batch.Prepare(now.Add(time.Since(started))), nil
+	return dbNow, started, nil
 }
 
-func (w *Worker) check(ctx context.Context, batch *domain.Batch, phones []domain.Phone) {
-	callCtx, cancel := context.WithTimeout(ctx, w.timeout)
-	defer cancel()
-	if callCtx.Err() != nil {
-		batch.CompleteReserved(domain.TaskError)
-		return
+func (w *Worker) check(ctx context.Context, batch *domain.Batch, dbNow, started time.Time) {
+	var phones []domain.Phone
+	var results map[domain.Phone]domain.Membership
+	var err error
+	// Anchor the launch decision to database time, conservatively including the
+	// full verification round trip and all elapsed preparation time.
+	now := dbNow.Add(time.Since(started))
+	for {
+		phones = batch.Prepare(now)
+		if len(phones) == 0 {
+			return
+		}
+		callCtx, cancel := context.WithTimeout(ctx, w.timeout)
+		callErr := callCtx.Err()
+		now = dbNow.Add(time.Since(started))
+		if batch.HasExpiredReservation(now) {
+			// At least one more task will be excluded before rebuilding the phone list.
+			cancel()
+			continue
+		}
+		defer cancel()
+		if callErr != nil {
+			batch.CompleteReserved(domain.TaskError)
+			return
+		}
+		results, err = w.client.Check(callCtx, batch.AdvertiserID, phones)
+		if callErr := callCtx.Err(); callErr != nil {
+			err = callErr
+		}
+		cancel()
+		break
 	}
-	results, err := w.client.Check(callCtx, batch.AdvertiserID, phones)
-	if callErr := callCtx.Err(); callErr != nil {
-		err = callErr
-	}
-	cancel()
 	if err != nil {
 		status, reason := domain.TaskError, "advertiser call failed"
 		switch {

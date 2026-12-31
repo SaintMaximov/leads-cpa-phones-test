@@ -32,6 +32,16 @@ func (b *Batch) Prepare(now time.Time) []Phone {
 	return phones
 }
 
+func (b *Batch) HasExpiredReservation(now time.Time) bool {
+	for i := range b.Tasks {
+		task := &b.Tasks[i]
+		if task.Status == TaskReserved && !task.CanLaunch(now) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *Batch) CompleteReserved(status TaskStatus) {
 	for i := range b.Tasks {
 		if b.Tasks[i].Status == TaskReserved {
