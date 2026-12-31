@@ -1,0 +1,5 @@
+/bin/
+/reports/
+.env
+*.out
+.DS_Store

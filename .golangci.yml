@@ -1,0 +1,23 @@
+version: "2"
+linters:
+  enable: [depguard]
+  settings:
+    depguard:
+      rules:
+        domain:
+          files: ["**/internal/domain/*.go", "!$test"]
+          list-mode: strict
+          allow: ["$gostd"]
+        config:
+          files: ["**/internal/**/*.go", "!$test"]
+          deny:
+            - pkg: github.com/SaintMaximov/leads-cpa-phones-test/internal/config
+              desc: inject settings from cmd/server
+        checks:
+          files: ["**/internal/checks/*.go", "!$test"]
+          list-mode: strict
+          allow: ["$gostd", "github.com/SaintMaximov/leads-cpa-phones-test/internal/domain", "github.com/SaintMaximov/leads-cpa-phones-test/internal/transaction"]
+        processing:
+          files: ["**/internal/processing/*.go", "!$test"]
+          list-mode: strict
+          allow: ["$gostd", "github.com/SaintMaximov/leads-cpa-phones-test/internal/domain", "github.com/SaintMaximov/leads-cpa-phones-test/internal/transaction"]
