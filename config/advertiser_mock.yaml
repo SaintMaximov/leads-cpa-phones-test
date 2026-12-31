@@ -1,0 +1,16 @@
+default:
+  delay: 100ms
+  duplicate_suffixes: [0, 2, 4]
+  unknown_suffixes: [9]
+
+advertisers:
+  - id: 1
+    duplicate_suffixes: [2, 5]
+  - id: 2
+    duplicate_suffixes: [7, 8]
+  - id: 3
+    delay: 5s
+  - id: 4
+    error: unavailable
+  - id: 5
+    error: rate_limited
