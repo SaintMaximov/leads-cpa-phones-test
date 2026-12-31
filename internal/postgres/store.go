@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/SaintMaximov/leads-cpa-phones-test/internal/transaction"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,7 +58,7 @@ func (s *Store) WithinTransaction(ctx context.Context, fn func(context.Context) 
 	defer cancel()
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("begin: %w: %w", transaction.ErrUnavailable, err)
+		return fmt.Errorf("begin: %w", dbError(err))
 	}
 	committed := false
 	defer func() {
@@ -74,7 +73,7 @@ func (s *Store) WithinTransaction(ctx context.Context, fn func(context.Context) 
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit: %w: %w", transaction.ErrUnavailable, err)
+		return fmt.Errorf("commit: %w", dbError(err))
 	}
 	committed = true
 	return nil
