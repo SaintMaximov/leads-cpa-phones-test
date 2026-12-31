@@ -2,6 +2,8 @@ module github.com/SaintMaximov/leads-cpa-phones-test
 
 go 1.27.4
 
+toolchain go1.27.5
+
 require github.com/stretchr/testify v1.12.1
 
 require (
