@@ -25,13 +25,21 @@ func Open(ctx context.Context, dsn string, maxConns int32, timeout time.Duration
 		return nil, fmt.Errorf("invalid database configuration")
 	}
 	cfg.MaxConns = maxConns
+	// pgx starts minimum connections in the background without startup cancellation.
+	cfg.MinConns = 0
+	cfg.MinIdleConns = 0
+	if cfg.ConnConfig.ConnectTimeout <= 0 || cfg.ConnConfig.ConnectTimeout > timeout {
+		cfg.ConnConfig.ConnectTimeout = timeout
+	}
+	cfg.ConnConfig.RuntimeParams["timezone"] = "UTC"
 	cfg.ConnConfig.RuntimeParams["transaction_timeout"] = fmt.Sprintf("%dms", timeout.Milliseconds())
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
 	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
+		// Close waits for in-flight connection setup and cleanup even after ctx ends.
+		go pool.Close()
 		return nil, err
 	}
 	return pool, nil

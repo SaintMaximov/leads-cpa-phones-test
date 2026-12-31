@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -17,17 +18,25 @@ func Limit(next http.Handler, maxRequests int, log *slog.Logger) http.Handler {
 			defer func() { <-slots }()
 			next.ServeHTTP(w, r)
 		default:
-			RejectRequest(w)
+			RejectRequest(w, r)
 			log.WarnContext(r.Context(), "request rejected at capacity", "component", "api", "request_id", uuid.NewString())
 		}
 	})
 }
 
 // RejectRequest reports that a request could not be admitted.
-func RejectRequest(w http.ResponseWriter) {
-	w.Header().Set("Retry-After", "1")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
+func RejectRequest(w http.ResponseWriter, r *http.Request) {
+	headers := w.Header()
+	if r.ProtoMajor == 1 {
+		// Skip the pre-response body drain and unblock cleanup after the write.
+		headers.Set("Connection", "close")
+		if r.ContentLength != 0 {
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+	}
+	headers.Set("Retry-After", "1")
+	headers.Set("Cache-Control", "no-store")
+	headers.Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_ = json.NewEncoder(w).Encode(unavailable)
 }

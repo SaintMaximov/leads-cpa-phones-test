@@ -2,6 +2,7 @@ services:
   db:
     image: postgres:19.0-alpine
     environment:
+      TZ: UTC
       POSTGRES_DB: phones
       POSTGRES_USER: phones
       POSTGRES_PASSWORD: phones
@@ -30,6 +31,8 @@ services:
     depends_on:
       seed: {condition: service_completed_successfully}
     environment:
+      TZ: UTC
+      HTTP_ADDR: ":8080"
       DATABASE_URL: postgres://phones:phones@db:5432/phones?sslmode=disable
       ADVERTISER_MOCK_CONFIG: ${ADVERTISER_MOCK_CONFIG:-config/advertiser_mock.yaml}
       QUOTA_WAIT_TIMEOUT: ${QUOTA_WAIT_TIMEOUT:-10s}
@@ -45,7 +48,8 @@ services:
       MAX_PER_ADVERTISER: ${MAX_PER_ADVERTISER:-10}
     volumes: ["./config:/app/config:ro"]
     ports: ["127.0.0.1:${APP_PORT:-8080}:8080"]
-    stop_grace_period: 20s
+    # Compose adds duration components: 15s5s gives the process 20s to exit.
+    stop_grace_period: "${SHUTDOWN_TIMEOUT:-15s}5s"
     healthcheck:
       test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8080/checks/00000000-0000-0000-0000-000000000000 2>&1 | grep -q '404 Not Found'"]
       interval: 3s

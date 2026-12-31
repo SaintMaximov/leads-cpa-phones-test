@@ -51,11 +51,15 @@ type offerResponse struct {
 
 func (h handler) createCheck(w http.ResponseWriter, r *http.Request) (int, any) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		return http.StatusRequestEntityTooLarge, errorResponse{"request_too_large", "The request body exceeds 256 KiB."}
+	if err != nil {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			return http.StatusRequestEntityTooLarge, errorResponse{"request_too_large", "The request body exceeds 256 KiB."}
+		}
+		return http.StatusBadRequest, invalidJSON
 	}
+
 	var input *createRequest
-	if err != nil || json.Unmarshal(body, &input, createRequestOptions) != nil || input == nil {
+	if err := json.Unmarshal(body, &input, createRequestOptions); err != nil || input == nil {
 		return http.StatusBadRequest, invalidJSON
 	}
 	id, err := h.service.Create(r.Context(), input.Phones, input.Offers)

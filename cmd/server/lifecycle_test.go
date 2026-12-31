@@ -38,6 +38,7 @@ func TestShutdownRejectsLateHandlerAdmission(t *testing.T) {
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/checks", nil))
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, "close", w.Header().Get("Connection"))
 	require.Contains(t, w.Body.String(), `"code":"service_unavailable"`)
 }
 

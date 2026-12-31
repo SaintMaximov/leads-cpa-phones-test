@@ -22,9 +22,11 @@ func serve(stop context.Context, listener net.Listener, handler http.Handler, bu
 	var gate sync.RWMutex
 	server := &http.Server{
 		Handler:           admit(admission, &gate, handler),
-		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 10 * time.Second,
-		WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-		BaseContext: func(net.Listener) context.Context { return execute },
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return execute },
 	}
 
 	poolDone := make(chan struct{})
@@ -38,19 +40,24 @@ func serve(stop context.Context, listener net.Listener, handler http.Handler, bu
 		close(poolDone)
 	}()
 	exited := make(chan error, 1)
-	go func() { exited <- server.Serve(listener); stopAdmission() }()
+	go func() {
+		exited <- server.Serve(listener)
+		stopAdmission()
+	}()
 	<-admission.Done()
 	deadline, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	httpDone := make(chan error, 1)
 	go func() {
-		err := server.Shutdown(deadline)
-		if err != nil {
+		if err := server.Shutdown(deadline); err != nil {
 			abort()
 			_ = server.Close()
+			httpDone <- err
+			return
 		}
-		if serveErr := <-exited; err == nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			err = serveErr
+		err := <-exited
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
 		}
 		httpDone <- err
 	}()
@@ -72,12 +79,12 @@ func serve(stop context.Context, listener net.Listener, handler http.Handler, bu
 func admit(stop context.Context, gate *sync.RWMutex, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !gate.TryRLock() {
-			api.RejectRequest(w)
+			api.RejectRequest(w, r)
 			return
 		}
 		defer gate.RUnlock()
 		if stop.Err() != nil {
-			api.RejectRequest(w)
+			api.RejectRequest(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)

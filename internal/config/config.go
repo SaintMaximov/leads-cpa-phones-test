@@ -11,7 +11,7 @@ import (
 const DBTimeout = 3 * time.Second
 
 type Config struct {
-	Address             string        `env:"HTTP_ADDR" envDefault:":8080"`
+	Address             string        `env:"HTTP_ADDR" envDefault:"127.0.0.1:8080"`
 	DatabaseURL         string        `env:"DATABASE_URL,notEmpty" envDefault:"postgres://phones:phones@localhost:5432/phones?sslmode=disable"`
 	MockFile            string        `env:"ADVERTISER_MOCK_CONFIG" envDefault:"config/advertiser_mock.yaml"`
 	PoolSize            int32         `env:"DB_MAX_CONNS" envDefault:"20"`
@@ -32,17 +32,53 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, errors.New("invalid environment configuration")
 	}
-	if c.APIConcurrency < 1 || c.WorkerDBConcurrency < 1 || c.Workers < 1 || c.PerAdvertiser < 1 {
-		return Config{}, errors.New("concurrency limits must be positive")
+	if err := c.validateConcurrency(); err != nil {
+		return Config{}, err
 	}
-	if c.PerAdvertiser >= c.Workers {
-		return Config{}, errors.New("MAX_PER_ADVERTISER must be less than MAX_WORKERS to leave capacity for other advertisers")
-	}
-	if c.APIConcurrency > int(c.PoolSize)-c.WorkerDBConcurrency-2 || c.PoolSize < 4 {
-		return Config{}, errors.New("DB_MAX_CONNS must cover API and worker concurrency plus two background connections")
-	}
-	if c.QuotaWait < time.Microsecond || c.AdvertiserTimeout <= 0 || c.Grace < 0 || c.Retention <= 0 || c.ShutdownTimeout <= 0 || c.AdvertiserTimeout+DBTimeout+c.Grace <= 0 {
-		return Config{}, errors.New("invalid duration configuration")
+	if err := c.validateTimeouts(); err != nil {
+		return Config{}, err
 	}
 	return c, nil
+}
+
+func (c Config) validateConcurrency() error {
+	if c.Workers < 1 {
+		return errors.New("MAX_WORKERS must be positive")
+	}
+	if c.PerAdvertiser < 1 || c.PerAdvertiser >= c.Workers {
+		return errors.New("MAX_PER_ADVERTISER must be positive and less than MAX_WORKERS")
+	}
+	if c.APIConcurrency < 1 || c.WorkerDBConcurrency < 1 {
+		return errors.New("API_CONCURRENCY and WORKER_DB_CONCURRENCY must be positive")
+	}
+	if c.PoolSize < 4 {
+		return errors.New("DB_MAX_CONNS must be at least 4")
+	}
+	// Dispatcher and maintenance each need a connection even at full load.
+	if c.APIConcurrency > int(c.PoolSize)-c.WorkerDBConcurrency-2 {
+		return errors.New("DB_MAX_CONNS must cover API and worker concurrency plus two background connections")
+	}
+	return nil
+}
+
+func (c Config) validateTimeouts() error {
+	if c.QuotaWait < time.Microsecond {
+		return errors.New("QUOTA_WAIT_TIMEOUT must be at least one microsecond")
+	}
+	if c.AdvertiserTimeout <= 0 {
+		return errors.New("ADVERTISER_TIMEOUT must be positive")
+	}
+	if c.Grace < 0 {
+		return errors.New("FINALIZATION_GRACE_PERIOD must not be negative")
+	}
+	if c.AdvertiserTimeout+DBTimeout+c.Grace <= 0 {
+		return errors.New("combined reservation recovery delay overflows time.Duration")
+	}
+	if c.Retention <= 0 {
+		return errors.New("RESULT_TTL must be positive")
+	}
+	if c.ShutdownTimeout <= 0 {
+		return errors.New("SHUTDOWN_TIMEOUT must be positive")
+	}
+	return nil
 }
