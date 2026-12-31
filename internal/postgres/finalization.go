@@ -31,9 +31,11 @@ func (s *Store) FindDeadlineFinalizationAdvertisers(ctx context.Context) ([]int6
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	rows, err := s.DB(ctx).Query(ctx, `SELECT a.id FROM advertisers a
-		WHERE EXISTS (
-			SELECT 1 FROM check_tasks t JOIN checks c ON c.id=t.check_id
-			WHERE t.advertiser_id=a.id AND t.status='pending' AND c.deadline_at<=statement_timestamp()
+		WHERE (
+			SELECT true FROM check_tasks t
+			WHERE t.advertiser_id=a.id AND t.status='pending'
+				AND (SELECT deadline_at FROM checks WHERE id=t.check_id)<=statement_timestamp()
+			LIMIT 1
 		)
 		ORDER BY a.id`)
 	if err != nil {
@@ -60,7 +62,7 @@ func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, now,
 				WHERE q.advertiser_id=t.advertiser_id AND q.remaining=0
 					AND q.exhausted_at<c.deadline_at AND c.deadline_at<=q.resets_at
 			))
-		ORDER BY t.check_id, t.phone_position LIMIT $4 FOR UPDATE OF t SKIP LOCKED`, id, now, through, limit)
+		ORDER BY t.phone_position, t.check_id LIMIT $4 FOR UPDATE OF t SKIP LOCKED`, id, now, through, limit)
 	if err != nil {
 		return nil, err
 	}

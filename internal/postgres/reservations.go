@@ -16,10 +16,12 @@ WHERE NOT (a.id = ANY(COALESCE($2::bigint[], '{}')))
     SELECT FROM advertiser_quotas q
     WHERE q.advertiser_id = a.id AND q.remaining = 0 AND q.resets_at > statement_timestamp()
   )
-  AND EXISTS (
-    SELECT FROM check_tasks t
-    JOIN checks c ON c.id = t.check_id
-    WHERE t.advertiser_id = a.id AND t.status = 'pending' AND c.deadline_at > statement_timestamp()
+  -- Probe the first live entry per advertiser instead of joining the entire pending queue.
+  AND (
+    SELECT true FROM check_tasks t
+    WHERE t.advertiser_id = a.id AND t.status = 'pending'
+      AND (SELECT c.deadline_at FROM checks c WHERE c.id = t.check_id) > statement_timestamp()
+    LIMIT 1
   )
 ORDER BY (a.id <= $1), a.id
 LIMIT 1 FOR NO KEY UPDATE OF a SKIP LOCKED`
