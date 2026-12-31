@@ -1,0 +1,53 @@
+services:
+  db:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_DB: phones
+      POSTGRES_USER: phones
+      POSTGRES_PASSWORD: phones
+    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]
+    volumes: ["data:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "phones", "-d", "phones", "-h", "127.0.0.1"]
+      interval: 1s
+      retries: 30
+  migrate:
+    image: ghcr.io/pressly/goose:v3.30.2
+    depends_on:
+      db: {condition: service_healthy}
+    volumes: ["./migrations:/migrations:ro"]
+    command: ["-dir", "/migrations", "postgres", "postgres://phones:phones@db:5432/phones?sslmode=disable", "up"]
+  seed:
+    image: postgres:19.0-alpine
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    environment:
+      PGPASSWORD: phones
+    volumes: ["./seeds:/seeds:ro"]
+    command: ["psql", "-v", "ON_ERROR_STOP=1", "-h", "db", "-U", "phones", "-d", "phones", "-f", "/seeds/advertisers.sql"]
+  app:
+    build: .
+    depends_on:
+      seed: {condition: service_completed_successfully}
+    environment:
+      DATABASE_URL: postgres://phones:phones@db:5432/phones?sslmode=disable
+      QUOTA_WAIT_TIMEOUT: ${QUOTA_WAIT_TIMEOUT:-10s}
+      ADVERTISER_TIMEOUT: ${ADVERTISER_TIMEOUT:-2s}
+      FINALIZATION_GRACE_PERIOD: ${FINALIZATION_GRACE_PERIOD:-1s}
+      RESULT_TTL: ${RESULT_TTL:-12h}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-15s}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-20}
+      API_CONCURRENCY: ${API_CONCURRENCY:-10}
+      WORKER_DB_CONCURRENCY: ${WORKER_DB_CONCURRENCY:-8}
+      MAX_WORKERS: ${MAX_WORKERS:-100}
+      MAX_PER_ADVERTISER: ${MAX_PER_ADVERTISER:-10}
+    volumes: ["./config:/app/config:ro"]
+    ports: ["127.0.0.1:${APP_PORT:-8080}:8080"]
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD-SHELL", "wget -S -O /dev/null http://127.0.0.1:8080/checks/00000000-0000-0000-0000-000000000000 2>&1 | grep -q '404 Not Found'"]
+      interval: 3s
+      retries: 15
+volumes:
+  data:

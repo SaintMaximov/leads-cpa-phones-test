@@ -14,6 +14,7 @@ type errorResponse struct {
 }
 
 var invalidJSON = errorResponse{"invalid_json", "The request body must be valid JSON with phone strings and integer offer IDs."}
+var unavailable = errorResponse{"service_unavailable", "The service is temporarily unavailable."}
 
 func serviceError(err error) (int, errorResponse) {
 	switch {
@@ -28,7 +29,7 @@ func serviceError(err error) (int, errorResponse) {
 	case errors.Is(err, checks.ErrNotFound):
 		return http.StatusNotFound, errorResponse{"check_not_found", "The check does not exist."}
 	case checks.IsUnavailable(err):
-		return http.StatusServiceUnavailable, errorResponse{"service_unavailable", "The service is temporarily unavailable."}
+		return http.StatusServiceUnavailable, unavailable
 	default:
 		return http.StatusInternalServerError, errorResponse{"internal_error", "The request could not be completed."}
 	}
