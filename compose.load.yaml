@@ -1,0 +1,20 @@
+services:
+  db:
+    ports: !reset []
+  app:
+    profiles: [development]
+  app-a: &replica
+    extends:
+      file: compose.yaml
+      service: app
+    ports: !reset []
+    environment:
+      LOG_LEVEL: ERROR
+  app-b:
+    <<: *replica
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [load]
+    volumes: ["./tests/load:/load:ro"]
+    working_dir: /load
+    command: ["run", "--quiet", "checks.js"]

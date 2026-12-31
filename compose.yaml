@@ -31,6 +31,7 @@ services:
       seed: {condition: service_completed_successfully}
     environment:
       DATABASE_URL: postgres://phones:phones@db:5432/phones?sslmode=disable
+      ADVERTISER_MOCK_CONFIG: ${ADVERTISER_MOCK_CONFIG:-config/advertiser_mock.yaml}
       QUOTA_WAIT_TIMEOUT: ${QUOTA_WAIT_TIMEOUT:-10s}
       ADVERTISER_TIMEOUT: ${ADVERTISER_TIMEOUT:-2s}
       FINALIZATION_GRACE_PERIOD: ${FINALIZATION_GRACE_PERIOD:-1s}
