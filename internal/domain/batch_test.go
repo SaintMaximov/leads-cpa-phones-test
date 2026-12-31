@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestBatchPrepare(t *testing.T) {
+func TestBatch_Prepare(t *testing.T) {
 	start := time.Unix(100, 0)
 	first := start.Add(3 * time.Second)
 	last := start.Add(5 * time.Second)
@@ -37,7 +37,7 @@ func TestBatchPrepare(t *testing.T) {
 	}
 }
 
-func TestBatchApplyPartialResults(t *testing.T) {
+func TestBatch_ApplyResults_PartialResults(t *testing.T) {
 	const missing = 53
 	batch := Batch{Tasks: make([]Task, 100)}
 	results := make(map[Phone]Membership, 99)
@@ -58,7 +58,7 @@ func TestBatchApplyPartialResults(t *testing.T) {
 	}
 }
 
-func TestBatchApplyResultsOnlyUpdatesReserved(t *testing.T) {
+func TestBatch_ApplyResults_OnlyUpdatesReserved(t *testing.T) {
 	results := map[Phone]Membership{
 		"70000000001": MembershipPresent,
 		"70000000002": MembershipUnknown,
@@ -77,7 +77,7 @@ func TestBatchApplyResultsOnlyUpdatesReserved(t *testing.T) {
 	require.Equal(t, []TaskStatus{TaskDuplicate, TaskError, TaskDuplicate, TaskError, TaskError, TaskPending}, taskStatuses(batch))
 }
 
-func TestBatchCompleteReservedPreservesExpiredTasks(t *testing.T) {
+func TestBatch_CompleteReserved_PreservesExpiredTasks(t *testing.T) {
 	now := time.Unix(100, 0)
 	const phone Phone = "70000000001"
 	batch := Batch{Tasks: []Task{
