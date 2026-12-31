@@ -72,14 +72,7 @@ func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, now,
 }
 
 func (s *Store) UpdatePendingFinalizationTasks(ctx context.Context, id int64, tasks []domain.Task) (int64, error) {
-	checkIDs := make([]int64, len(tasks))
-	positions := make([]int32, len(tasks))
-	statuses := make([]string, len(tasks))
-	for i, task := range tasks {
-		checkIDs[i] = task.CheckID
-		positions[i] = int32(task.PhonePosition)
-		statuses[i] = string(task.Status)
-	}
+	checkIDs, positions, statuses := resultColumns(tasks)
 	tag, err := s.DB(ctx).Exec(ctx, `UPDATE check_tasks t SET status=target.status
 		FROM unnest($2::bigint[], $3::integer[], $4::text[]) AS target(check_id, phone_position, status)
 		WHERE t.advertiser_id=$1 AND t.check_id=target.check_id AND t.phone_position=target.phone_position

@@ -26,15 +26,20 @@ func (s *Store) VerifyReserved(ctx context.Context, batch domain.Batch) ([]bool,
 }
 
 func (s *Store) SaveResults(ctx context.Context, batch domain.Batch) error {
-	ids := make([]int64, len(batch.Tasks))
-	positions := make([]int32, len(batch.Tasks))
-	statuses := make([]string, len(batch.Tasks))
-	for i, task := range batch.Tasks {
-		ids[i], positions[i], statuses[i] = task.CheckID, int32(task.PhonePosition), string(task.Status)
-	}
+	ids, positions, statuses := resultColumns(batch.Tasks)
 	_, err := s.DB(ctx).Exec(ctx, `UPDATE check_tasks t SET status = u.status
  FROM unnest($2::bigint[], $3::integer[], $4::text[]) AS u(check_id, phone_position, status)
  WHERE t.check_id = u.check_id AND t.phone_position = u.phone_position
    AND t.advertiser_id = $1 AND t.status = 'reserved'`, batch.AdvertiserID, ids, positions, statuses)
 	return err
+}
+
+func resultColumns(tasks []domain.Task) ([]int64, []int32, []string) {
+	ids := make([]int64, len(tasks))
+	positions := make([]int32, len(tasks))
+	statuses := make([]string, len(tasks))
+	for i, task := range tasks {
+		ids[i], positions[i], statuses[i] = task.CheckID, int32(task.PhonePosition), string(task.Status)
+	}
+	return ids, positions, statuses
 }

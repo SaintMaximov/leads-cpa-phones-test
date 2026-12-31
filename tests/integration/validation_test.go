@@ -16,6 +16,7 @@ import (
 
 func requireCheckError(t *testing.T, res *http.Response, status int, code string) {
 	t.Helper()
+	defer func() { require.NoError(t, res.Body.Close()) }()
 	require.Equal(t, status, res.StatusCode)
 	var body struct{ Code, Message string }
 	require.NoError(t, json.NewDecoder(res.Body).Decode(&body))
@@ -40,7 +41,6 @@ func TestCheckValidationRejectsInvalidInput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := checkHTTP(t, handler, http.MethodPost, "/checks", strings.NewReader(tc.body)).Result()
-			defer res.Body.Close()
 			requireCheckError(t, res, http.StatusBadRequest, tc.code)
 		})
 	}
@@ -72,7 +72,6 @@ func TestCheckValidationPairLimit(t *testing.T) {
 	overLimit, err := json.Marshal(body)
 	require.NoError(t, err)
 	res := checkHTTP(t, handler, http.MethodPost, "/checks", bytes.NewReader(overLimit)).Result()
-	defer res.Body.Close()
 	requireCheckError(t, res, http.StatusBadRequest, "check_too_large")
 }
 
@@ -90,7 +89,6 @@ func TestCheckValidationBodyLimitPrecedesJSONDecode(t *testing.T) {
 	} {
 		// Use a reader whose length is not known to the HTTP adapter.
 		res := checkHTTP(t, handler, http.MethodPost, "/checks", struct{ io.Reader }{strings.NewReader(body)}).Result()
-		defer res.Body.Close()
 		requireCheckError(t, res, http.StatusRequestEntityTooLarge, "request_too_large")
 	}
 }
@@ -106,7 +104,6 @@ func TestCheckValidationRejectsInvalidAndUnknownID(t *testing.T) {
 		{uuid.NewString(), http.StatusNotFound, "check_not_found"},
 	} {
 		res := checkHTTP(t, handler, http.MethodGet, "/checks/"+tc.id, nil).Result()
-		defer res.Body.Close()
 		require.Equal(t, "no-store", res.Header.Get("Cache-Control"))
 		requireCheckError(t, res, tc.status, tc.code)
 	}
@@ -119,11 +116,9 @@ func TestCheckValidationMapsDatabaseUnavailable(t *testing.T) {
 	db.Close()
 	id := uuid.NewString()
 	get := checkHTTP(t, handler, http.MethodGet, "/checks/"+id, nil).Result()
-	defer get.Body.Close()
 	requireCheckError(t, get, http.StatusServiceUnavailable, "service_unavailable")
 	require.Equal(t, "no-store", get.Header.Get("Cache-Control"))
 	post := checkHTTP(t, handler, http.MethodPost, "/checks", strings.NewReader(checkRequest)).Result()
-	defer post.Body.Close()
 	requireCheckError(t, post, http.StatusServiceUnavailable, "service_unavailable")
 	require.Contains(t, log.String(), `/checks/{id}`)
 	require.Contains(t, log.String(), `request_id`)

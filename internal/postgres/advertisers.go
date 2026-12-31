@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/domain"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // LoadQuotas samples database time after the caller has locked the advertiser.
@@ -57,14 +58,12 @@ func (s *Store) SaveQuotas(ctx context.Context, a domain.Advertiser) error {
 	periods := make([]int32, len(a.Quotas))
 	remaining := make([]int32, len(a.Quotas))
 	resets := make([]time.Time, len(a.Quotas))
-	exhausted := make([]*time.Time, len(a.Quotas))
+	exhausted := make([]pgtype.Timestamptz, len(a.Quotas))
 	for i, q := range a.Quotas {
 		periods[i] = int32(q.Period / time.Second)
 		remaining[i] = int32(q.Remaining)
 		resets[i] = q.ResetsAt
-		if !q.ExhaustedAt.IsZero() {
-			exhausted[i] = &q.ExhaustedAt
-		}
+		exhausted[i] = pgtype.Timestamptz{Time: q.ExhaustedAt, Valid: !q.ExhaustedAt.IsZero()}
 	}
 	tag, err := s.DB(ctx).Exec(ctx, `UPDATE advertiser_quotas q
  SET remaining=u.remaining, resets_at=u.resets_at, exhausted_at=u.exhausted_at
