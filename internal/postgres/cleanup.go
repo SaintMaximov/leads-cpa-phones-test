@@ -5,16 +5,18 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (s *Store) LockExpiredChecks(ctx context.Context, retention time.Duration, limit int) ([]int64, error) {
-	rows, err := s.DB(ctx).Query(ctx, `SELECT c.id FROM checks c
-		WHERE c.created_at<=statement_timestamp()-$1::interval AND NOT EXISTS (
-			SELECT 1 FROM check_tasks t WHERE t.check_id=c.id AND t.status IN ('pending', 'reserved')
-		)
-		ORDER BY c.created_at, c.id LIMIT $2 FOR UPDATE OF c SKIP LOCKED`,
-		pgtype.Interval{Microseconds: retention.Microseconds(), Valid: true}, limit)
+	rows, err := s.DB(ctx).Query(ctx, `
+		SELECT c.id FROM checks c
+		WHERE c.created_at <= $1
+		  AND NOT EXISTS (
+			SELECT 1 FROM check_tasks t
+			WHERE t.check_id = c.id AND t.status IN ('pending', 'reserved')
+		  )
+		ORDER BY c.created_at, c.id
+		LIMIT $2 FOR UPDATE OF c SKIP LOCKED`, time.Now().UTC().Add(-retention), limit)
 	if err != nil {
 		return nil, err
 	}

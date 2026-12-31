@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/checks"
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/domain"
@@ -36,14 +35,14 @@ func (s *Store) FindOffers(ctx context.Context, ids []int64) (map[int64]domain.O
 	return byID, nil
 }
 
-func (s *Store) InsertCheck(ctx context.Context, check domain.Check, advertiserIDs []int64, waitTimeout time.Duration) (string, error) {
+func (s *Store) InsertCheck(ctx context.Context, check domain.Check, advertiserIDs []int64) (string, error) {
 	db := s.DB(ctx)
 	var checkID int64
 	var publicID string
 	err := db.QueryRow(ctx, `
 		INSERT INTO checks (public_id, created_at, deadline_at)
-		VALUES (gen_random_uuid(), statement_timestamp(), statement_timestamp() + $1::bigint * interval '1 microsecond')
-		RETURNING id, public_id::text`, waitTimeout.Microseconds()).Scan(&checkID, &publicID)
+		VALUES (gen_random_uuid(), $1, $2)
+		RETURNING id, public_id::text`, check.CreatedAt, check.DeadlineAt).Scan(&checkID, &publicID)
 	if err != nil {
 		return "", fmt.Errorf("insert check: %w", dbError(err))
 	}
@@ -108,24 +107,35 @@ func (s *Store) ReadCheck(ctx context.Context, publicID string) ([]checks.OfferR
 }
 
 func dbError(err error) error {
-	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+	if databaseUnavailable(err) {
 		return fmt.Errorf("%w: %w", transaction.ErrUnavailable, err)
+	}
+	return err
+}
+
+func databaseUnavailable(err error) bool {
+	if _, ok := errors.AsType[*pgconn.ConnectError](err); ok {
+		return true
 	}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "25P04", "53300", "57P01", "57P02", "57P03":
-			return fmt.Errorf("%w: %w", transaction.ErrUnavailable, err)
+			return true
+		default:
+			return strings.HasPrefix(pgErr.Code, "08")
 		}
-		if strings.HasPrefix(pgErr.Code, "08") {
-			return fmt.Errorf("%w: %w", transaction.ErrUnavailable, err)
-		}
-		return err
 	}
-	if _, ok := errors.AsType[*net.OpError](err); ok ||
-		pgconn.Timeout(err) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, puddle.ErrClosedPool) {
-		return fmt.Errorf("%w: %w", transaction.ErrUnavailable, err)
+	if _, ok := errors.AsType[*net.OpError](err); ok {
+		return true
 	}
-	return err
+	switch {
+	case pgconn.Timeout(err), errors.Is(err, context.DeadlineExceeded):
+		return true
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return true
+	case errors.Is(err, pgconn.ErrConnClosed), errors.Is(err, puddle.ErrClosedPool):
+		return true
+	default:
+		return false
+	}
 }

@@ -7,20 +7,20 @@ import (
 
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/domain"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func (s *Store) FindQuotaFinalizationAdvertisers(ctx context.Context) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	rows, err := s.DB(ctx).Query(ctx, `SELECT a.id FROM advertisers a
-		WHERE EXISTS (
-			SELECT 1 FROM advertiser_quotas q
-			WHERE q.advertiser_id=a.id AND q.remaining=0 AND q.resets_at>statement_timestamp()
-		) AND EXISTS (
-			SELECT 1 FROM check_tasks t WHERE t.advertiser_id=a.id AND t.status='pending'
-		)
-		ORDER BY a.id`)
+	rows, err := s.DB(ctx).Query(ctx, `
+		SELECT DISTINCT q.advertiser_id
+		FROM advertiser_quotas q
+		WHERE q.remaining = 0 AND q.resets_at > $1
+		  AND EXISTS (
+			SELECT 1 FROM check_tasks t
+			WHERE t.advertiser_id = q.advertiser_id AND t.status = 'pending'
+		  )
+		ORDER BY q.advertiser_id`, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -30,14 +30,13 @@ func (s *Store) FindQuotaFinalizationAdvertisers(ctx context.Context) ([]int64, 
 func (s *Store) FindDeadlineFinalizationAdvertisers(ctx context.Context) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	rows, err := s.DB(ctx).Query(ctx, `SELECT a.id FROM advertisers a
-		WHERE (
-			SELECT true FROM check_tasks t
-			WHERE t.advertiser_id=a.id AND t.status='pending'
-				AND (SELECT deadline_at FROM checks WHERE id=t.check_id)<=statement_timestamp()
-			LIMIT 1
-		)
-		ORDER BY a.id`)
+	rows, err := s.DB(ctx).Query(ctx, `SELECT DISTINCT pending.advertiser_id
+		FROM (
+			SELECT DISTINCT advertiser_id, check_id FROM check_tasks WHERE status = 'pending'
+		) pending
+		JOIN checks c ON c.id = pending.check_id
+		WHERE c.deadline_at <= $1
+		ORDER BY pending.advertiser_id`, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -52,17 +51,13 @@ func (s *Store) LockFinalizationAdvertiser(ctx context.Context, id int64) (bool,
 	return err == nil, err
 }
 
-func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, now, through time.Time, limit int) ([]domain.Task, error) {
-	// Exclude gaps before the limit so unchanged future tasks cannot hide actionable work.
-	rows, err := s.DB(ctx).Query(ctx, `SELECT t.check_id, t.phone_position, c.deadline_at
-		FROM check_tasks t JOIN checks c ON c.id=t.check_id
-		WHERE t.advertiser_id=$1 AND t.status='pending' AND c.deadline_at<=$3
-			AND (c.deadline_at<=$2 OR EXISTS (
-				SELECT 1 FROM advertiser_quotas q
-				WHERE q.advertiser_id=t.advertiser_id AND q.remaining=0
-					AND q.exhausted_at<c.deadline_at AND c.deadline_at<=q.resets_at
-			))
-		ORDER BY t.phone_position, t.check_id LIMIT $4 FOR UPDATE OF t SKIP LOCKED`, id, now, through, limit)
+func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, through time.Time, limit int) ([]domain.Task, error) {
+	rows, err := s.DB(ctx).Query(ctx, `
+		SELECT t.check_id, t.phone_position, c.deadline_at
+		FROM check_tasks t JOIN checks c ON c.id = t.check_id
+		WHERE t.advertiser_id = $1 AND t.status = 'pending' AND c.deadline_at <= $2
+		ORDER BY t.phone_position, t.check_id
+		LIMIT $3 FOR UPDATE OF t SKIP LOCKED`, id, through, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -75,22 +70,26 @@ func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, now,
 
 func (s *Store) UpdatePendingFinalizationTasks(ctx context.Context, id int64, tasks []domain.Task) (int64, error) {
 	checkIDs, positions, statuses := resultColumns(tasks)
-	tag, err := s.DB(ctx).Exec(ctx, `UPDATE check_tasks t SET status=target.status
-		FROM unnest($2::bigint[], $3::integer[], $4::text[]) AS target(check_id, phone_position, status)
-		WHERE t.advertiser_id=$1 AND t.check_id=target.check_id AND t.phone_position=target.phone_position
-			AND t.status='pending'`, id, checkIDs, positions, statuses)
+	tag, err := s.DB(ctx).Exec(ctx, `
+		UPDATE check_tasks t SET status = u.status
+		FROM unnest($2::bigint[], $3::integer[], $4::text[]) AS u(check_id, phone_position, status)
+		WHERE t.advertiser_id = $1 AND t.status = 'pending'
+		  AND (t.check_id, t.phone_position) = (u.check_id, u.phone_position)`, id, checkIDs, positions, statuses)
 	return tag.RowsAffected(), err
 }
 
 func (s *Store) FinalizeExpiredReservations(ctx context.Context, delay time.Duration, limit int) (int64, error) {
-	tag, err := s.DB(ctx).Exec(ctx, `WITH expired AS MATERIALIZED (
-		SELECT t.check_id, t.phone_position, t.advertiser_id
-		FROM check_tasks t JOIN checks c ON c.id=t.check_id
-		WHERE t.status='reserved' AND c.deadline_at<=statement_timestamp()-$1::interval
-		ORDER BY t.check_id, t.phone_position, t.advertiser_id LIMIT $2 FOR UPDATE OF t SKIP LOCKED
-	)
-	UPDATE check_tasks t SET status='error' FROM expired e
-	WHERE t.check_id=e.check_id AND t.phone_position=e.phone_position AND t.advertiser_id=e.advertiser_id
-		AND t.status='reserved'`, pgtype.Interval{Microseconds: delay.Microseconds(), Valid: true}, limit)
+	tag, err := s.DB(ctx).Exec(ctx, `
+		UPDATE check_tasks t SET status = 'error'
+		FROM (
+			SELECT r.check_id, r.phone_position, r.advertiser_id
+			FROM check_tasks r JOIN checks c ON c.id = r.check_id
+			WHERE r.status = 'reserved' AND c.deadline_at <= $1
+			ORDER BY r.check_id, r.phone_position, r.advertiser_id
+			LIMIT $2 FOR UPDATE OF r SKIP LOCKED
+		) expired
+		WHERE t.status = 'reserved'
+		  AND (t.check_id, t.phone_position, t.advertiser_id) =
+		      (expired.check_id, expired.phone_position, expired.advertiser_id)`, time.Now().UTC().Add(-delay), limit)
 	return tag.RowsAffected(), err
 }

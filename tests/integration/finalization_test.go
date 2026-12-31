@@ -16,8 +16,7 @@ import (
 func TestFinalizerDecidesPendingFromStoredQuota(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	var now time.Time
-	require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+	now := time.Now().UTC()
 	end := now.Add(time.Hour)
 	_, err := db.Exec(ctx, `INSERT INTO advertisers(id) VALUES (1), (2);
 		INSERT INTO advertiser_quotas(advertiser_id, period_seconds, request_limit, remaining)
@@ -30,7 +29,7 @@ func TestFinalizerDecidesPendingFromStoredQuota(t *testing.T) {
 	blocked := insertFinalizationTask(t, db, 2, end, "pending")
 	atExhaustion := insertFinalizationTask(t, db, 2, now, "pending")
 	store := postgres.New(db, 3*time.Second)
-	_, err = processing.NewFinalizer(store, store, 6*time.Second, slog.Default()).RunOnce(ctx)
+	_, err = processing.NewFinalizer(store, store, 6*time.Second, slog.Default()).RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	assertFinalizationStatus(t, db, expired, "error")
 	assertFinalizationStatus(t, db, beyondWindow, "pending")
@@ -41,14 +40,16 @@ func TestFinalizerDecidesPendingFromStoredQuota(t *testing.T) {
 func TestFinalizerUsesOnePortionPerAdvertiser(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	_, err := db.Exec(ctx, `INSERT INTO advertisers(id) VALUES (1);
-		INSERT INTO advertiser_quotas
-		VALUES (1, 3600, 1, 0, statement_timestamp() + interval '30 minutes', statement_timestamp() - interval '30 minutes')`)
+	now := time.Now().UTC()
+	_, err := db.Exec(ctx, `INSERT INTO advertisers(id) VALUES (1)`)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO advertiser_quotas VALUES (1, 3600, 1, 0, $1, $2)`,
+		now.Add(30*time.Minute), now.Add(-30*time.Minute))
 	require.NoError(t, err)
 	var checkID int64
 	require.NoError(t, db.QueryRow(ctx, `INSERT INTO checks(public_id, created_at, deadline_at)
-		VALUES (gen_random_uuid(), statement_timestamp() - interval '10 minutes', statement_timestamp() - interval '9 minutes')
-		RETURNING id`).Scan(&checkID))
+		VALUES (gen_random_uuid(), $1, $2) RETURNING id`,
+		now.Add(-10*time.Minute), now.Add(-9*time.Minute)).Scan(&checkID))
 	_, err = db.Exec(ctx, `INSERT INTO check_phones
 		SELECT $1, n, '79' || lpad(n::text, 9, '0') FROM generate_series(1, 1001) AS n`, checkID)
 	require.NoError(t, err)
@@ -58,7 +59,7 @@ func TestFinalizerUsesOnePortionPerAdvertiser(t *testing.T) {
 
 	store := postgres.New(db, 3*time.Second)
 	finalizer := processing.NewFinalizer(store, store, time.Minute, slog.Default())
-	more, err := finalizer.RunOnce(ctx)
+	more, err := finalizer.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	require.True(t, more)
 	var remaining []int32
@@ -66,7 +67,7 @@ func TestFinalizerUsesOnePortionPerAdvertiser(t *testing.T) {
 		FROM check_tasks WHERE check_id=$1 AND status='pending'`, checkID).Scan(&remaining))
 	require.Equal(t, []int32{1001}, remaining)
 
-	more, err = finalizer.RunOnce(ctx)
+	more, err = finalizer.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	require.False(t, more)
 	var limited int
@@ -77,8 +78,7 @@ func TestFinalizerUsesOnePortionPerAdvertiser(t *testing.T) {
 func TestFinalizerSkipsAdvertiserBeingReserved(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	var now time.Time
-	require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+	now := time.Now().UTC()
 	_, err := db.Exec(ctx, `INSERT INTO advertisers(id) VALUES (1), (2)`)
 	require.NoError(t, err)
 	held := insertFinalizationTask(t, db, 1, now.Add(-time.Minute), "pending")
@@ -92,12 +92,12 @@ func TestFinalizerSkipsAdvertiserBeingReserved(t *testing.T) {
 	require.NoError(t, err)
 	store := postgres.New(db, 3*time.Second)
 	finalizer := processing.NewFinalizer(store, store, time.Hour, slog.Default())
-	_, err = finalizer.RunOnce(ctx)
+	_, err = finalizer.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	assertFinalizationStatus(t, db, held, "pending")
 	assertFinalizationStatus(t, db, free, "error")
 	require.NoError(t, tx.Commit(ctx))
-	_, err = finalizer.RunOnce(ctx)
+	_, err = finalizer.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	assertFinalizationStatus(t, db, held, "reserved")
 }
@@ -105,8 +105,7 @@ func TestFinalizerSkipsAdvertiserBeingReserved(t *testing.T) {
 func TestFinalizerRecoversOnlyAvailableExpiredReserves(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	var now time.Time
-	require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+	now := time.Now().UTC()
 	_, err := db.Exec(ctx, `INSERT INTO advertisers(id) VALUES (1)`)
 	require.NoError(t, err)
 	holding := insertFinalizationTask(t, db, 1, now.Add(-2*time.Hour), "reserved")
@@ -119,13 +118,13 @@ func TestFinalizerRecoversOnlyAvailableExpiredReserves(t *testing.T) {
 	require.NoError(t, err)
 	store := postgres.New(db, 3*time.Second)
 	finalizer := processing.NewFinalizer(store, store, time.Hour, slog.Default())
-	more, err := finalizer.RunOnce(ctx)
+	more, err := finalizer.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	require.False(t, more)
 	assertFinalizationStatus(t, db, overdue, "error")
 	assertFinalizationStatus(t, db, protected, "reserved")
 	require.NoError(t, tx.Commit(ctx))
-	_, err = finalizer.RunOnce(ctx)
+	_, err = finalizer.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	assertFinalizationStatus(t, db, holding, "new")
 }
@@ -145,8 +144,7 @@ func TestFinalizerContinuesAfterIndependentFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			db := testPool(t)
 			ctx := t.Context()
-			var now time.Time
-			require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+			now := time.Now().UTC()
 			_, err := db.Exec(ctx, `INSERT INTO advertisers(id) VALUES (1), (2), (3);
 				INSERT INTO advertiser_quotas(advertiser_id, period_seconds, request_limit, remaining)
 				VALUES (1, 3600, 1, -1)`)
@@ -159,7 +157,7 @@ func TestFinalizerContinuesAfterIndependentFailures(t *testing.T) {
 			stranded := insertFinalizationTask(t, db, 3, now.Add(-time.Hour), "reserved")
 			store := postgres.New(db, 3*time.Second)
 			candidates := finalizationCandidateFailures{Store: store, quota: tc.quota, deadlines: tc.deadlines}
-			_, err = processing.NewFinalizer(candidates, store, time.Minute, slog.Default()).RunOnce(ctx)
+			_, err = processing.NewFinalizer(candidates, store, time.Minute, slog.Default()).RunOnce(ctx, ctx)
 			require.Error(t, err)
 			assertFinalizationStatus(t, db, bad, "pending")
 			assertFinalizationStatus(t, db, quota, tc.wantQuotaStatus)

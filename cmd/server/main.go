@@ -59,9 +59,8 @@ func run(stop context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	dispatcher := processing.NewDispatcher(reserve, worker.Process, cfg.Workers, cfg.PerAdvertiser, log.With("component", "dispatcher"))
 	background := func(admission, execute context.Context) {
-		maintenanceTx := drainingManager{stop: admission, store: store}
-		finalizer := processing.NewFinalizer(store, maintenanceTx, cfg.AdvertiserTimeout+config.DBTimeout+cfg.Grace, log.With("component", "finalizer"))
-		cleanup := processing.NewCleanup(store, maintenanceTx, cfg.Retention)
+		finalizer := processing.NewFinalizer(store, store, cfg.AdvertiserTimeout+config.DBTimeout+cfg.Grace, log.With("component", "finalizer"))
+		cleanup := processing.NewCleanup(store, store, cfg.Retention)
 		var wg sync.WaitGroup
 		wg.Go(func() { dispatcher.Run(admission, execute) })
 		wg.Go(func() { maintain(admission, execute, finalizer, cleanup, log) })
@@ -76,32 +75,16 @@ func run(stop context.Context, cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
-// Stop between maintenance transactions without cancelling an active one.
-type drainingManager struct {
-	stop  context.Context
-	store *postgres.Store
-}
-
-func (m drainingManager) WithinTransaction(ctx context.Context, fn func(context.Context) error) error {
-	if err := m.stop.Err(); err != nil {
-		return err
-	}
-	return m.store.WithinTransaction(ctx, fn)
-}
-
-func maintain(stop, execute context.Context, f *processing.Finalizer, c *processing.Cleanup, log *slog.Logger) {
+func maintain(admission, execute context.Context, f *processing.Finalizer, c *processing.Cleanup, log *slog.Logger) {
 	var nextCleanup time.Time
-	for stop.Err() == nil && execute.Err() == nil {
-		more, err := f.RunOnce(execute)
-		if stop.Err() != nil {
+	for admission.Err() == nil && execute.Err() == nil {
+		more, err := f.RunOnce(admission, execute)
+		cleanupDue := !time.Now().Before(nextCleanup)
+		if admission.Err() != nil || execute.Err() != nil {
 			return
 		}
-		if !time.Now().Before(nextCleanup) {
-			full, cleanupErr := c.RunOnce(execute)
-			if cleanupErr != nil && stop.Err() == nil {
-				log.Error("cleanup failed", "component", "cleanup")
-			}
-			if full && cleanupErr == nil {
+		if cleanupDue {
+			if runCleanup(admission, execute, c, log) {
 				more = true
 			} else {
 				nextCleanup = time.Now().Add(time.Minute)
@@ -111,9 +94,22 @@ func maintain(stop, execute context.Context, f *processing.Finalizer, c *process
 			continue
 		}
 		select {
-		case <-stop.Done():
+		case <-admission.Done():
+			return
+		case <-execute.Done():
 			return
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
+}
+
+func runCleanup(admission, execute context.Context, c *processing.Cleanup, log *slog.Logger) bool {
+	full, err := c.RunOnce(execute)
+	if err == nil {
+		return full
+	}
+	if admission.Err() == nil {
+		log.Error("cleanup failed", "component", "cleanup")
+	}
+	return false
 }

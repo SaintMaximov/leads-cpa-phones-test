@@ -11,6 +11,7 @@ import (
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/domain"
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/postgres"
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/processing"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -34,9 +35,7 @@ func resultsFixture(t *testing.T) (*pgxpool.Pool, *postgres.Store, time.Time) {
 	t.Cleanup(pool.Close)
 	_, err = pool.Exec(t.Context(), `INSERT INTO advertisers (id) VALUES (10), (20)`)
 	require.NoError(t, err)
-	var now time.Time
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT statement_timestamp()`).Scan(&now))
-	return pool, postgres.New(pool, resultsDBTimeout), now
+	return pool, postgres.New(pool, resultsDBTimeout), time.Now().UTC()
 }
 
 func resultsCheck(t *testing.T, pool *pgxpool.Pool, deadline time.Time, phones ...domain.Phone) []domain.Task {
@@ -162,8 +161,8 @@ var errResultsVerification = errors.New("could not confirm reservation")
 
 type resultsFailVerify struct{ *postgres.Store }
 
-func (resultsFailVerify) VerifyReserved(context.Context, domain.Batch) ([]bool, time.Time, error) {
-	return nil, time.Time{}, errResultsVerification
+func (resultsFailVerify) VerifyReserved(context.Context, domain.Batch) ([]bool, error) {
+	return nil, errResultsVerification
 }
 
 func TestResultsWorkerDoesNotSendOnVerificationFailure(t *testing.T) {
@@ -179,27 +178,60 @@ func TestResultsWorkerDoesNotSendOnVerificationFailure(t *testing.T) {
 }
 
 func TestResultsWorkerDoesNotResendAfterDatabaseWriteFails(t *testing.T) {
-	pool, store, now := resultsFixture(t)
-	tasks := resultsCheck(t, pool, now.Add(time.Hour), "70000000001")
+	ctx := t.Context()
+	pool, store, _ := resultsFixture(t)
+	reservationExec(t, ctx, pool, `INSERT INTO advertiser_quotas
+ (advertiser_id, period_seconds, request_limit, remaining) VALUES (10, 3600, 2, 2)`)
+	reservationCheck(t, ctx, pool, 101, 10, 1)
+	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	require.NoError(t, err)
+	require.NotNil(t, batch)
+	require.Len(t, batch.Tasks, 1)
+	task := batch.Tasks[0]
+
+	// The worker's single connection can verify the reservation but cannot save results.
+	reservationExec(t, ctx, pool, `SET default_transaction_read_only = on`)
+	otherPool, err := pgxpool.New(ctx, testDSN)
+	require.NoError(t, err)
+	t.Cleanup(otherPool.Close)
+	other := postgres.New(otherPool, resultsDBTimeout)
+
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	calls := 0
-	client := resultsClient(func(ctx context.Context, _ int64, _ []domain.Phone) (map[domain.Phone]domain.Membership, error) {
+	client := resultsClient(func(_ context.Context, id int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {
 		calls++
-		// Rename only after the send so the verification succeeds but saving fails.
-		_, err := pool.Exec(ctx, `ALTER TABLE check_tasks RENAME TO inaccessible_tasks`)
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			_, err := pool.Exec(context.Background(), `ALTER TABLE inaccessible_tasks RENAME TO check_tasks`)
-			require.NoError(t, err)
-		})
-		return nil, errors.New("external failure for phone 70000000001")
+		require.Equal(t, int64(10), id)
+		require.Equal(t, []domain.Phone{task.Phone}, phones)
+		return nil, errors.New("external failure for phone " + string(task.Phone))
 	})
 	worker := processing.NewWorker(store, client, time.Second, resultsDBTimeout, 1, logger)
-	require.Error(t, worker.Process(t.Context(), domain.Batch{AdvertiserID: 10, Tasks: tasks}))
+	var writeErr *pgconn.PgError
+	require.ErrorAs(t, worker.Process(ctx, *batch), &writeErr)
+	require.Equal(t, "25006", writeErr.Code)
 	require.Equal(t, 1, calls)
+	require.Equal(t, domain.TaskReserved, resultsStatus(t, otherPool, 10, task))
+
+	// The reservation is still fresh and a second request is affordable, but another instance cannot pick up this task.
+	require.True(t, task.CanLaunch(time.Now().UTC()))
+	retry, err := processing.ReserveBatch(ctx, other, other, 0, nil)
+	require.NoError(t, err)
+	require.Nil(t, retry)
+
+	reservationExec(t, ctx, otherPool, `UPDATE checks
+ SET created_at = created_at - interval '2 minutes', deadline_at = deadline_at - interval '2 minutes'
+ WHERE id = $1`, task.CheckID)
+	finalizer := processing.NewFinalizer(other, other, time.Second, logger)
+	_, err = finalizer.RunOnce(ctx, ctx)
+	require.NoError(t, err)
+	require.Equal(t, domain.TaskError, resultsStatus(t, otherPool, 10, task))
+	quotas, err := other.LoadQuotas(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, quotas, 1)
+	require.Equal(t, 1, quotas[0].Remaining)
+
 	require.Contains(t, logs.String(), "level=WARN")
-	require.NotContains(t, logs.String(), "70000000001")
+	require.NotContains(t, logs.String(), string(task.Phone))
 	require.NotContains(t, logs.String(), "level=ERROR")
 }
 

@@ -53,38 +53,53 @@ func (d *Dispatcher) Run(stop, execute context.Context) {
 			}
 			continue
 		}
-		excluded = excluded[:0]
-		for id, count := range counts {
-			if count >= d.perAdvertiser {
-				excluded = append(excluded, id)
-			}
-		}
+		excluded = d.excludedAdvertisers(excluded, counts)
 		if stop.Err() != nil {
 			break
 		}
-		batch, err := d.reserve(execute, cursor, excluded)
-		if err != nil || batch == nil {
-			if err != nil && execute.Err() == nil {
-				d.log.Error("reservation failed")
-			}
-			select {
-			case <-time.After(idleInterval):
-			case <-stop.Done():
-			case <-execute.Done():
-			}
+		batch := d.pollBatch(stop, execute, cursor, excluded)
+		if batch == nil {
 			continue
 		}
 		cursor = batch.AdvertiserID
 		counts[cursor]++
 		active++
-		go func() {
-			defer func() { completed <- batch.AdvertiserID }()
-			if err := d.process(execute, *batch); err != nil && execute.Err() == nil {
-				d.log.Error("batch processing failed", "advertiser_id", batch.AdvertiserID, "batch_size", len(batch.Tasks))
-			}
-		}()
+		go d.runBatch(execute, batch, completed)
 	}
 	for range active {
 		<-completed
+	}
+}
+
+func (d *Dispatcher) excludedAdvertisers(excluded []int64, counts map[int64]int) []int64 {
+	excluded = excluded[:0]
+	for id, count := range counts {
+		if count >= d.perAdvertiser {
+			excluded = append(excluded, id)
+		}
+	}
+	return excluded
+}
+
+func (d *Dispatcher) pollBatch(stop, execute context.Context, cursor int64, excluded []int64) *domain.Batch {
+	batch, err := d.reserve(execute, cursor, excluded)
+	if err == nil && batch != nil {
+		return batch
+	}
+	if err != nil && execute.Err() == nil {
+		d.log.Error("reservation failed")
+	}
+	select {
+	case <-time.After(idleInterval):
+	case <-stop.Done():
+	case <-execute.Done():
+	}
+	return nil
+}
+
+func (d *Dispatcher) runBatch(execute context.Context, batch *domain.Batch, completed chan<- int64) {
+	defer func() { completed <- batch.AdvertiserID }()
+	if err := d.process(execute, *batch); err != nil && execute.Err() == nil {
+		d.log.Error("batch processing failed", "advertiser_id", batch.AdvertiserID, "batch_size", len(batch.Tasks))
 	}
 }

@@ -30,12 +30,14 @@ type Check struct {
 }
 
 func (c Check) CanLaunch(now time.Time) bool { return now.Before(c.DeadlineAt) }
+
 func (c Check) LaunchDeadline(expiresAt time.Time) time.Time {
 	if !expiresAt.IsZero() && expiresAt.Before(c.DeadlineAt) {
 		return expiresAt
 	}
 	return c.DeadlineAt
 }
+
 func (c Check) AdvertiserIDs() []int64 {
 	seen := make(map[int64]bool)
 	var ids []int64

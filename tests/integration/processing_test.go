@@ -46,7 +46,7 @@ func TestCheckAcrossInstances(t *testing.T) {
 	}
 	require.Equal(t, "processing", readCheck(t, apiA, id).Status)
 	f := processing.NewFinalizer(store, store, 6*time.Second, log)
-	_, err = f.RunOnce(ctx)
+	_, err = f.RunOnce(ctx, ctx)
 	require.NoError(t, err)
 	result := readCheck(t, apiB, id)
 	require.Equal(t, "done", result.Status)

@@ -19,12 +19,12 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 		other   domain.Phone = "70000000003"
 		timeout              = 2 * time.Second
 	)
-	for _, tc := range []struct {
+	cases := []struct {
 		name     string
 		pause    time.Duration
 		phones   []domain.Phone
 		expiring []int
-		sent     []domain.Phone
+		calls    [][]domain.Phone
 		statuses []domain.TaskStatus
 	}{
 		{
@@ -32,7 +32,7 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 			pause:    3 * time.Second,
 			phones:   []domain.Phone{expired, shared, other, shared, shared},
 			expiring: []int{0, 1},
-			sent:     []domain.Phone{other, shared},
+			calls:    [][]domain.Phone{{other, shared}},
 			statuses: []domain.TaskStatus{domain.TaskError, domain.TaskError, domain.TaskLimit, domain.TaskLimit, domain.TaskLimit},
 		},
 		{
@@ -40,7 +40,7 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 			pause:    time.Millisecond,
 			phones:   []domain.Phone{shared, shared},
 			expiring: []int{1},
-			sent:     []domain.Phone{shared},
+			calls:    [][]domain.Phone{{shared}},
 			statuses: []domain.TaskStatus{domain.TaskLimit, domain.TaskError},
 		},
 		{
@@ -50,11 +50,12 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 			expiring: []int{0},
 			statuses: []domain.TaskStatus{domain.TaskError},
 		},
-	} {
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				// Use a database clock unrelated to the local wall clock.
-				store := &launchTestStore{now: time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)}
+				store := &launchTestStore{}
+				now := time.Now().UTC()
 				batch := domain.Batch{AdvertiserID: 10, Tasks: make([]domain.Task, len(tc.phones))}
 				for i, phone := range tc.phones {
 					remaining := tc.pause + time.Millisecond
@@ -62,16 +63,14 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 						remaining = tc.pause
 					}
 					batch.Tasks[i] = domain.Task{
-						CheckID: int64(i + 1), Phone: phone, LaunchDeadlineAt: store.now.Add(remaining), Status: domain.TaskReserved,
+						CheckID: int64(i + 1), Phone: phone, LaunchDeadlineAt: now.Add(remaining), Status: domain.TaskReserved,
 					}
 				}
 
 				ctx := &launchTestContext{Context: t.Context(), store: store, pause: tc.pause}
-				var sent []domain.Phone
-				calls := 0
+				var calls [][]domain.Phone
 				client := launchTestClient(func(ctx context.Context, _ int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {
-					calls++
-					sent = append(sent, phones...)
+					calls = append(calls, slices.Clone(phones))
 					deadline, ok := ctx.Deadline()
 					require.True(t, ok)
 					require.Equal(t, timeout, time.Until(deadline))
@@ -79,12 +78,7 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 				})
 				worker := NewWorker(store, client, timeout, time.Second, 1, slog.New(slog.DiscardHandler))
 				require.NoError(t, worker.Process(ctx, batch))
-				if len(tc.sent) == 0 {
-					require.Zero(t, calls)
-				} else {
-					require.Equal(t, 1, calls)
-				}
-				require.Equal(t, tc.sent, sent)
+				require.Equal(t, tc.calls, calls)
 				for i, status := range tc.statuses {
 					require.Equal(t, status, store.saved.Tasks[i].Status, "task %d", i)
 				}
@@ -94,18 +88,17 @@ func TestWorkerFiltersTasksExpiringBeforeLaunch(t *testing.T) {
 }
 
 type launchTestStore struct {
-	now      time.Time
 	verified bool
 	saved    domain.Batch
 }
 
-func (s *launchTestStore) VerifyReserved(_ context.Context, batch domain.Batch) ([]bool, time.Time, error) {
+func (s *launchTestStore) VerifyReserved(_ context.Context, batch domain.Batch) ([]bool, error) {
 	s.verified = true
 	confirmed := make([]bool, len(batch.Tasks))
 	for i := range confirmed {
 		confirmed[i] = true
 	}
-	return confirmed, s.now, nil
+	return confirmed, nil
 }
 
 func (s *launchTestStore) SaveResults(_ context.Context, batch domain.Batch) error {

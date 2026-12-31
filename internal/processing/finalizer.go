@@ -17,8 +17,8 @@ type FinalizationStore interface {
 	FindQuotaFinalizationAdvertisers(ctx context.Context) ([]int64, error)
 	FindDeadlineFinalizationAdvertisers(ctx context.Context) ([]int64, error)
 	LockFinalizationAdvertiser(ctx context.Context, id int64) (bool, error)
-	LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, time.Time, error)
-	LockPendingFinalizationTasks(ctx context.Context, id int64, now, through time.Time, limit int) ([]domain.Task, error)
+	LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, error)
+	LockPendingFinalizationTasks(ctx context.Context, id int64, through time.Time, limit int) ([]domain.Task, error)
 	UpdatePendingFinalizationTasks(ctx context.Context, id int64, tasks []domain.Task) (int64, error)
 	FinalizeExpiredReservations(ctx context.Context, delay time.Duration, limit int) (int64, error)
 }
@@ -34,96 +34,124 @@ func NewFinalizer(store FinalizationStore, tx transaction.Manager, recoveryDelay
 	return &Finalizer{store: store, tx: tx, recoveryDelay: recoveryDelay, log: logger}
 }
 
-// RunOnce gives each candidate and expired reservations a separate bounded transaction.
-// A full, productive portion signals possible remaining work; callers pause on errors.
-func (f *Finalizer) RunOnce(ctx context.Context) (more bool, err error) {
-	if err := ctx.Err(); err != nil {
+// RunOnce stops between operations, never in the middle of an admitted transaction.
+func (f *Finalizer) RunOnce(admission, execute context.Context) (bool, error) {
+	if err := finalizationAdmissionErr(admission, execute); err != nil {
 		return false, err
 	}
-	quota, quotaErr := f.store.FindQuotaFinalizationAdvertisers(ctx)
+	quota, quotaErr := f.store.FindQuotaFinalizationAdvertisers(execute)
 	var failures error
 	if quotaErr != nil {
-		failures = f.reportFailure(ctx, quotaErr, "find quota finalization candidates")
+		failures = f.reportFailure(execute, quotaErr, "find quota finalization candidates")
 		quota = nil
 	}
-	if err := ctx.Err(); err != nil {
+
+	if err := finalizationAdmissionErr(admission, execute); err != nil {
 		return false, errors.Join(failures, err)
 	}
-	due, dueErr := f.store.FindDeadlineFinalizationAdvertisers(ctx)
+	due, dueErr := f.store.FindDeadlineFinalizationAdvertisers(execute)
 	if dueErr != nil {
-		failures = errors.Join(failures, f.reportFailure(ctx, dueErr, "find deadline finalization candidates"))
+		failures = errors.Join(failures, f.reportFailure(execute, dueErr, "find deadline finalization candidates"))
 		due = nil
 	}
 
-	seen := make(map[int64]struct{}, len(quota)+len(due))
-	for _, candidates := range [][]int64{quota, due} {
-		for _, id := range candidates {
-			if err := ctx.Err(); err != nil {
-				return more, errors.Join(failures, err)
-			}
-			if _, ok := seen[id]; ok {
-				continue
-			}
-			seen[id] = struct{}{}
-			full, err := f.finalizePending(ctx, id)
-			if err != nil {
-				failures = errors.Join(failures, f.reportFailure(ctx, err, "finalize pending tasks", "advertiser_id", id))
-			}
-			more = more || full
-		}
-	}
-
-	if err := ctx.Err(); err != nil {
+	more, err := f.finalizeCandidates(admission, execute, quota, due)
+	failures = errors.Join(failures, err)
+	if err := finalizationAdmissionErr(admission, execute); err != nil {
 		return more, errors.Join(failures, err)
 	}
+	full, err := f.recoverExpired(execute)
+	return more || full, errors.Join(failures, err)
+}
+
+func finalizationAdmissionErr(admission, execute context.Context) error {
+	if err := admission.Err(); err != nil {
+		return err
+	}
+	return execute.Err()
+}
+
+func (f *Finalizer) finalizeCandidates(admission, execute context.Context, quota, due []int64) (bool, error) {
+	var failures error
+	var more bool
+	seen := make(map[int64]bool, len(quota)+len(due))
+	for _, id := range append(quota, due...) {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if finalizationAdmissionErr(admission, execute) != nil {
+			break
+		}
+		full, err := f.finalizePending(execute, id)
+		if err != nil {
+			failures = errors.Join(failures, f.reportFailure(execute, err, "finalize pending tasks", "advertiser_id", id))
+		}
+		more = more || full
+	}
+	return more, failures
+}
+
+func (f *Finalizer) recoverExpired(ctx context.Context) (bool, error) {
 	var recovered int64
-	if err := f.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+	err := f.tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		var err error
 		recovered, err = f.store.FinalizeExpiredReservations(ctx, f.recoveryDelay, finalizationPortion)
 		return err
-	}); err != nil {
-		return more, errors.Join(failures, f.reportFailure(ctx, err, "finalize expired reservations"))
+	})
+	if err != nil {
+		return false, f.reportFailure(ctx, err, "finalize expired reservations")
 	}
-	return more || recovered == finalizationPortion, failures
+	return recovered == finalizationPortion, nil
 }
 
 func (f *Finalizer) finalizePending(ctx context.Context, id int64) (bool, error) {
 	var full bool
 	err := f.tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		locked, err := f.store.LockFinalizationAdvertiser(ctx, id)
-		if err != nil || !locked {
-			return err
-		}
-		quotas, now, err := f.store.LoadQuotas(ctx, id)
-		if err != nil {
-			return err
-		}
-		through := now
-		for _, q := range quotas {
-			if q.Remaining == 0 && q.ResetsAt.After(through) {
-				through = q.ResetsAt
-			}
-		}
-		tasks, err := f.store.LockPendingFinalizationTasks(ctx, id, now, through, finalizationPortion)
-		if err != nil {
-			return err
-		}
-		a := domain.Advertiser{ID: id, Quotas: quotas}
-		finished := tasks[:0]
-		for _, task := range tasks {
-			task.Status = a.PendingFinalizationStatus(task.LaunchDeadlineAt, now)
-			if task.Status.IsFinal() {
-				finished = append(finished, task)
-			}
-		}
-		if len(finished) == 0 {
-			return nil
-		}
-		changed, err := f.store.UpdatePendingFinalizationTasks(ctx, id, finished)
-		full = len(tasks) == finalizationPortion && changed > 0
+		var err error
+		full, err = f.finalizePendingInTransaction(ctx, id)
 		return err
 	})
 	return err == nil && full, err
+}
+
+func (f *Finalizer) finalizePendingInTransaction(ctx context.Context, id int64) (bool, error) {
+	locked, err := f.store.LockFinalizationAdvertiser(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if !locked {
+		return false, nil
+	}
+	quotas, err := f.store.LoadQuotas(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	through := now
+	for _, q := range quotas {
+		if q.Remaining == 0 && q.ResetsAt.After(through) {
+			through = q.ResetsAt
+		}
+	}
+	tasks, err := f.store.LockPendingFinalizationTasks(ctx, id, through, finalizationPortion)
+	if err != nil {
+		return false, err
+	}
+
+	a := domain.Advertiser{ID: id, Quotas: quotas}
+	finished := tasks[:0]
+	for _, task := range tasks {
+		task.Status = a.PendingFinalizationStatus(task.LaunchDeadlineAt, now)
+		if task.Status.IsFinal() {
+			finished = append(finished, task)
+		}
+	}
+	if len(finished) == 0 {
+		return false, nil
+	}
+	changed, err := f.store.UpdatePendingFinalizationTasks(ctx, id, finished)
+	return len(tasks) == finalizationPortion && changed > 0, err
 }
 
 func (f *Finalizer) reportFailure(ctx context.Context, err error, operation string, attrs ...any) error {

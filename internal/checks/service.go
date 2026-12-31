@@ -24,7 +24,7 @@ func IsUnavailable(err error) bool {
 
 type Store interface {
 	FindOffers(ctx context.Context, ids []int64) (map[int64]domain.Offer, error)
-	InsertCheck(ctx context.Context, check domain.Check, advertiserIDs []int64, waitTimeout time.Duration) (string, error)
+	InsertCheck(ctx context.Context, check domain.Check, advertiserIDs []int64) (string, error)
 	ReadCheck(ctx context.Context, publicID string) ([]OfferResult, error)
 }
 
@@ -43,50 +43,82 @@ func (s *Service) Create(ctx context.Context, phones []string, offerIDs []int64)
 		return "", ErrEmptyCheck
 	}
 
-	check := domain.Check{}
-	seenPhones := make(map[domain.Phone]struct{})
-	for _, raw := range phones {
-		phone, err := domain.ParsePhone(raw)
-		if err != nil {
-			return "", err
-		}
-		if _, ok := seenPhones[phone]; !ok {
-			seenPhones[phone] = struct{}{}
-			check.Phones = append(check.Phones, phone)
-		}
+	parsedPhones, err := parseUniquePhones(phones)
+	if err != nil {
+		return "", err
 	}
-	seenOffers := make(map[int64]struct{})
-	var ids []int64
-	for _, id := range offerIDs {
-		if _, ok := seenOffers[id]; !ok {
-			seenOffers[id] = struct{}{}
-			ids = append(ids, id)
-		}
-	}
-	if len(check.Phones) > maxPairs/len(ids) {
+	ids := uniqueOfferIDs(offerIDs)
+	if len(parsedPhones) > maxPairs/len(ids) {
 		return "", ErrTooLarge
 	}
 
 	var publicID string
-	if err := s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		offers, err := s.store.FindOffers(ctx, ids)
+	err = s.tx.WithinTransaction(ctx, func(ctx context.Context) error {
+		offers, err := s.loadOffers(ctx, ids)
 		if err != nil {
 			return err
 		}
-		check.Offers = make([]domain.Offer, 0, len(ids))
-		for _, id := range ids {
-			offer, ok := offers[id]
-			if !ok {
-				return ErrUnknownOffer
-			}
-			check.Offers = append(check.Offers, offer)
+		createdAt := time.Now().UTC().Truncate(time.Microsecond)
+		check := domain.Check{
+			Phones:     parsedPhones,
+			Offers:     offers,
+			CreatedAt:  createdAt,
+			DeadlineAt: createdAt.Add(s.waitTimeout.Truncate(time.Microsecond)),
 		}
-		publicID, err = s.store.InsertCheck(ctx, check, check.AdvertiserIDs(), s.waitTimeout)
+		publicID, err = s.store.InsertCheck(ctx, check, check.AdvertiserIDs())
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return "", err
 	}
 	return publicID, nil
+}
+
+func parseUniquePhones(phones []string) ([]domain.Phone, error) {
+	seen := make(map[domain.Phone]struct{})
+	var parsed []domain.Phone
+	for _, raw := range phones {
+		phone, err := domain.ParsePhone(raw)
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := seen[phone]; ok {
+			continue
+		}
+		seen[phone] = struct{}{}
+		parsed = append(parsed, phone)
+	}
+	return parsed, nil
+}
+
+func uniqueOfferIDs(offerIDs []int64) []int64 {
+	seen := make(map[int64]struct{})
+	var ids []int64
+	for _, id := range offerIDs {
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (s *Service) loadOffers(ctx context.Context, ids []int64) ([]domain.Offer, error) {
+	byID, err := s.store.FindOffers(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	offers := make([]domain.Offer, 0, len(ids))
+	for _, id := range ids {
+		offer, ok := byID[id]
+		if !ok {
+			return nil, ErrUnknownOffer
+		}
+		offers = append(offers, offer)
+	}
+	return offers, nil
 }
 
 func (s *Service) GetResult(ctx context.Context, publicID string) (Result, error) {

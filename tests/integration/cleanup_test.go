@@ -13,8 +13,7 @@ import (
 func TestCleanupPreservesFreshAndActiveChecks(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	var now time.Time
-	require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+	now := time.Now().UTC()
 	seedCleanupCatalog(t, db)
 	old := now.Add(-time.Hour)
 	completed := insertCleanupCheck(t, db, old, "error")
@@ -42,8 +41,7 @@ func TestCleanupPreservesFreshAndActiveChecks(t *testing.T) {
 func TestCleanupSkipsLockedOldestInTenCheckPortions(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	var now time.Time
-	require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+	now := time.Now().UTC()
 	seedCleanupCatalog(t, db)
 	ids := make([]int64, 12)
 	for i := range ids {
@@ -74,8 +72,7 @@ func TestCleanupSkipsLockedOldestInTenCheckPortions(t *testing.T) {
 func TestCleanupRollsBackWhenDeletionFails(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()
-	var now time.Time
-	require.NoError(t, db.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&now))
+	now := time.Now().UTC()
 	seedCleanupCatalog(t, db)
 	id := insertCleanupCheck(t, db, now.Add(-time.Hour), "new")
 	_, err := db.Exec(ctx, `CREATE FUNCTION refuse_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$

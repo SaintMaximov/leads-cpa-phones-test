@@ -11,8 +11,8 @@ import (
 )
 
 type ResultStore interface {
-	// VerifyReserved returns the current reservation status of each task in batch order and database time.
-	VerifyReserved(ctx context.Context, batch domain.Batch) ([]bool, time.Time, error)
+	// VerifyReserved reports whether each task is still reserved, in batch order.
+	VerifyReserved(ctx context.Context, batch domain.Batch) ([]bool, error)
 	SaveResults(ctx context.Context, batch domain.Batch) error
 }
 
@@ -38,12 +38,12 @@ func (w *Worker) Process(ctx context.Context, batch domain.Batch) error {
 	if len(batch.Tasks) == 0 {
 		return nil
 	}
-	dbNow, started, verifyErr := w.verify(ctx, &batch)
+	verifyErr := w.verify(ctx, &batch)
 	if verifyErr != nil {
 		batch.CompleteReserved(domain.TaskError)
 		verifyErr = fmt.Errorf("verify reservations: %w", verifyErr)
 	} else {
-		w.check(ctx, &batch, dbNow, started)
+		w.check(ctx, &batch)
 	}
 	saveErr := w.withDB(ctx, func(ctx context.Context) error {
 		return w.store.SaveResults(ctx, batch)
@@ -54,73 +54,67 @@ func (w *Worker) Process(ctx context.Context, batch domain.Batch) error {
 	return verifyErr
 }
 
-func (w *Worker) verify(ctx context.Context, batch *domain.Batch) (time.Time, time.Time, error) {
+func (w *Worker) verify(ctx context.Context, batch *domain.Batch) error {
 	var reserved []bool
-	var dbNow, started time.Time
 	if err := w.withDB(ctx, func(ctx context.Context) error {
-		started = time.Now()
 		var err error
-		reserved, dbNow, err = w.store.VerifyReserved(ctx, *batch)
+		reserved, err = w.store.VerifyReserved(ctx, *batch)
 		return err
 	}); err != nil {
-		return time.Time{}, time.Time{}, err
+		return err
 	}
 	for i, confirmed := range reserved {
 		if !confirmed {
 			batch.Tasks[i].Status = domain.TaskError
 		}
 	}
-	return dbNow, started, nil
+	return nil
 }
 
-func (w *Worker) check(ctx context.Context, batch *domain.Batch, dbNow, started time.Time) {
-	var phones []domain.Phone
-	var results map[domain.Phone]domain.Membership
-	var err error
-	// Anchor the launch decision to database time, conservatively including the
-	// full verification round trip and all elapsed preparation time.
-	now := dbNow.Add(time.Since(started))
+func (w *Worker) check(ctx context.Context, batch *domain.Batch) {
 	for {
-		phones = batch.Prepare(now)
+		phones := batch.Prepare(time.Now().UTC())
 		if len(phones) == 0 {
 			return
 		}
 		callCtx, cancel := context.WithTimeout(ctx, w.timeout)
-		callErr := callCtx.Err()
-		now = dbNow.Add(time.Since(started))
-		if batch.HasExpiredReservation(now) {
-			// At least one more task will be excluded before rebuilding the phone list.
+		if batch.HasExpiredReservation(time.Now().UTC()) {
 			cancel()
 			continue
 		}
 		defer cancel()
-		if callErr != nil {
+		if callCtx.Err() != nil {
 			batch.CompleteReserved(domain.TaskError)
 			return
 		}
-		results, err = w.client.Check(callCtx, batch.AdvertiserID, phones)
+
+		results, err := w.client.Check(callCtx, batch.AdvertiserID, phones)
 		if callErr := callCtx.Err(); callErr != nil {
 			err = callErr
 		}
-		cancel()
-		break
+		w.finishCheck(ctx, batch, results, err)
+		return
 	}
-	if err != nil {
-		status, reason := domain.TaskError, "advertiser call failed"
-		switch {
-		case errors.Is(err, domain.ErrRateLimited):
-			status, reason = domain.TaskLimit, "advertiser rate limited the batch"
-		case errors.Is(err, context.DeadlineExceeded):
-			reason = "advertiser call timed out"
-		}
-		batch.CompleteReserved(status)
-		if ctx.Err() == nil {
-			w.logger.WarnContext(ctx, reason, "advertiser_id", batch.AdvertiserID)
+}
+
+func (w *Worker) finishCheck(ctx context.Context, batch *domain.Batch, results map[domain.Phone]domain.Membership, err error) {
+	if err == nil {
+		if batch.ApplyResults(results) {
+			w.logger.WarnContext(ctx, "advertiser returned incomplete results", "advertiser_id", batch.AdvertiserID)
 		}
 		return
 	}
-	if batch.ApplyResults(results) {
-		w.logger.WarnContext(ctx, "advertiser returned incomplete results", "advertiser_id", batch.AdvertiserID)
+
+	status, reason := domain.TaskError, "advertiser call failed"
+	switch {
+	case errors.Is(err, domain.ErrRateLimited):
+		status, reason = domain.TaskLimit, "advertiser rate limited the batch"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "advertiser call timed out"
+	}
+	batch.CompleteReserved(status)
+	if ctx.Err() == nil {
+		w.logger.WarnContext(ctx, reason, "advertiser_id", batch.AdvertiserID)
 	}
 }
 

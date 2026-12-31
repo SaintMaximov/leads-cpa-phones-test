@@ -33,7 +33,6 @@ type profile struct {
 	suffixes [10]domain.Membership
 }
 
-// Load reads and validates the simulator profiles once, before serving checks.
 func Load(path string) (*Client, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -46,6 +45,10 @@ func Load(path string) (*Client, error) {
 	if err := decoder.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("decode advertiser configuration: %w", err)
 	}
+	return cfg.compile()
+}
+
+func (cfg config) compile() (*Client, error) {
 	if cfg.Default == nil {
 		return nil, errors.New("advertiser configuration requires default rules")
 	}
@@ -91,21 +94,25 @@ func (r rules) compile() (profile, error) {
 	var p profile
 	if r.Delay != nil {
 		p.delay = *r.Delay
-		if p.delay < 0 {
-			return profile{}, errors.New("delay must not be negative")
-		}
 	}
+	if p.delay < 0 {
+		return profile{}, errors.New("delay must not be negative")
+	}
+
+	failure := ""
 	if r.Error != nil {
-		switch *r.Error {
-		case "":
-		case "rate_limited":
-			p.err = domain.ErrRateLimited
-		case "unavailable":
-			p.err = errors.New("advertiser unavailable")
-		default:
-			return profile{}, errors.New("error must be rate_limited or unavailable")
-		}
+		failure = *r.Error
 	}
+	switch failure {
+	case "":
+	case "rate_limited":
+		p.err = domain.ErrRateLimited
+	case "unavailable":
+		p.err = errors.New("advertiser unavailable")
+	default:
+		return profile{}, errors.New("error must be rate_limited or unavailable")
+	}
+
 	for i := range p.suffixes {
 		p.suffixes[i] = domain.MembershipAbsent
 	}
@@ -120,16 +127,29 @@ func (r rules) compile() (profile, error) {
 
 func (p *profile) setSuffixes(nodes []yaml.Node, membership domain.Membership) error {
 	for i := range nodes {
-		node := &nodes[i]
-		var digit int
-		// Decoding into int alone would silently truncate floating-point values.
-		if node.ShortTag() != "!!int" || node.Decode(&digit) != nil || digit < 0 || digit >= len(p.suffixes) {
+		digit, ok := suffixDigit(&nodes[i])
+		if !ok {
 			return errors.New("suffix must be an integer from 0 to 9")
 		}
-		if previous := p.suffixes[digit]; previous != domain.MembershipAbsent && previous != membership {
+
+		switch p.suffixes[digit] {
+		case domain.MembershipAbsent, membership:
+			p.suffixes[digit] = membership
+		default:
 			return fmt.Errorf("suffix %d appears in both lists", digit)
 		}
-		p.suffixes[digit] = membership
 	}
 	return nil
+}
+
+func suffixDigit(node *yaml.Node) (int, bool) {
+	// Decoding into int alone would silently truncate floating-point values.
+	if node.ShortTag() != "!!int" {
+		return 0, false
+	}
+	var digit int
+	if err := node.Decode(&digit); err != nil {
+		return 0, false
+	}
+	return digit, digit >= 0 && digit <= 9
 }

@@ -9,7 +9,7 @@ type Batch struct {
 
 // Prepare expires reservations at their launch deadline and returns the live phones once each.
 func (b *Batch) Prepare(now time.Time) []Phone {
-	var seen map[Phone]struct{}
+	seen := make(map[Phone]struct{})
 	var phones []Phone
 	for i := range b.Tasks {
 		task := &b.Tasks[i]
@@ -22,9 +22,6 @@ func (b *Batch) Prepare(now time.Time) []Phone {
 		}
 		if _, ok := seen[task.Phone]; ok {
 			continue
-		}
-		if seen == nil {
-			seen = make(map[Phone]struct{})
 		}
 		seen[task.Phone] = struct{}{}
 		phones = append(phones, task.Phone)

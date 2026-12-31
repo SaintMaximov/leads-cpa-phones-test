@@ -2,53 +2,44 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/domain"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// LoadQuotas samples database time after the caller has locked the advertiser.
-func (s *Store) LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, time.Time, error) {
-	const query = `SELECT statement_timestamp(), q.period_seconds, q.request_limit, q.remaining, q.resets_at, q.exhausted_at
- FROM advertisers a LEFT JOIN advertiser_quotas q ON a.id=q.advertiser_id
- WHERE a.id=$1 ORDER BY q.period_seconds`
+func (s *Store) LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, error) {
+	const query = `SELECT period_seconds, request_limit, remaining, resets_at, exhausted_at
+ FROM advertiser_quotas
+ WHERE advertiser_id=$1 ORDER BY period_seconds`
 	rows, err := s.DB(ctx).Query(ctx, query, id)
 	if err != nil {
-		return nil, time.Time{}, err
+		return nil, err
 	}
-	defer rows.Close()
-	var now time.Time
 	var quotas []domain.Quota
-	for rows.Next() {
-		var period, limit, remaining *int
-		var reset, exhausted *time.Time
-		if err := rows.Scan(&now, &period, &limit, &remaining, &reset, &exhausted); err != nil {
-			return nil, time.Time{}, err
-		}
-		if period == nil {
-			continue
-		}
-		q := domain.Quota{Limit: *limit, Period: time.Duration(*period) * time.Second, Remaining: *remaining}
-		if reset != nil {
-			q.ResetsAt = *reset
-		}
-		if exhausted != nil {
-			q.ExhaustedAt = *exhausted
+	var period, limit, remaining int
+	var reset, exhausted sql.NullTime
+	_, err = pgx.ForEachRow(rows, []any{&period, &limit, &remaining, &reset, &exhausted}, func() error {
+		q := domain.Quota{
+			Limit:       limit,
+			Period:      time.Duration(period) * time.Second,
+			Remaining:   remaining,
+			ResetsAt:    reset.Time,
+			ExhaustedAt: exhausted.Time,
 		}
 		if !q.Valid() {
-			return nil, time.Time{}, errors.New("invalid advertiser quota")
+			return errors.New("invalid advertiser quota")
 		}
 		quotas = append(quotas, q)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, time.Time{}, err
-	}
-	if now.IsZero() {
-		return nil, time.Time{}, errors.New("missing advertiser")
-	}
-	return quotas, now, nil
+	return quotas, nil
 }
 
 func (s *Store) SaveQuotas(ctx context.Context, a domain.Advertiser) error {

@@ -29,9 +29,10 @@ func reservationExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql 
 
 func reservationCheck(t *testing.T, ctx context.Context, pool *pgxpool.Pool, checkID, advertiserID int64, size int) {
 	t.Helper()
+	now := time.Now().UTC()
 	reservationExec(t, ctx, pool, `WITH inserted AS (
     INSERT INTO checks (id, public_id, created_at, deadline_at) OVERRIDING SYSTEM VALUE
-    VALUES ($1, gen_random_uuid(), statement_timestamp(), statement_timestamp() + interval '1 minute')
+    VALUES ($1, gen_random_uuid(), $4, $5)
     RETURNING id
 ), phones AS (
     INSERT INTO check_phones (check_id, position, phone)
@@ -40,7 +41,7 @@ func reservationCheck(t *testing.T, ctx context.Context, pool *pgxpool.Pool, che
     RETURNING check_id, position
 )
 INSERT INTO check_tasks (check_id, phone_position, advertiser_id)
-SELECT check_id, position, $2 FROM phones`, checkID, advertiserID, size)
+SELECT check_id, position, $2 FROM phones`, checkID, advertiserID, size, now, now.Add(time.Minute))
 }
 
 func reservationCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, advertiserID int64, status domain.TaskStatus, expected int) {
@@ -233,15 +234,16 @@ func TestReservationCountsTasksBeforeDeduplicatingPhones(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	require.Len(t, batch.Tasks, 3)
-	require.Len(t, batch.Prepare(time.Now()), 2)
+	require.Len(t, batch.Prepare(time.Now().UTC()), 2)
 	reservationCount(t, ctx, pool, 1, domain.TaskPending, 1)
 }
 
 func TestReservationCursorWrapsWithExclusions(t *testing.T) {
 	ctx, pool, store := reservationSetup(t)
-	reservationExec(t, ctx, pool, `INSERT INTO advertisers VALUES (1, 1), (2, 1), (3, 1), (4, 1);
-INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, remaining, resets_at, exhausted_at)
-VALUES (2, 60, 1, 0, statement_timestamp() + interval '1 minute', statement_timestamp())`)
+	now := time.Now().UTC()
+	reservationExec(t, ctx, pool, `INSERT INTO advertisers VALUES (1, 1), (2, 1), (3, 1), (4, 1)`)
+	reservationExec(t, ctx, pool, `INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, remaining, resets_at, exhausted_at)
+VALUES (2, 60, 1, 0, $1, $2)`, now.Add(time.Minute), now)
 	for id := int64(1); id <= 4; id++ {
 		reservationCheck(t, ctx, pool, 100+id, id, 3)
 	}
@@ -254,7 +256,7 @@ VALUES (2, 60, 1, 0, statement_timestamp() + interval '1 minute', statement_time
 		require.Equal(t, want, batch.AdvertiserID)
 		cursor = batch.AdvertiserID
 	}
-	reservationExec(t, ctx, pool, `UPDATE advertiser_quotas SET resets_at=statement_timestamp() WHERE advertiser_id=2`)
+	reservationExec(t, ctx, pool, `UPDATE advertiser_quotas SET resets_at=$1 WHERE advertiser_id=2`, time.Now().UTC())
 	batch, err := processing.ReserveBatch(ctx, store, store, cursor, []int64{4})
 	require.NoError(t, err)
 	require.NotNil(t, batch)
@@ -266,7 +268,7 @@ func TestReservationDoesNotSpendOnExpiredCheck(t *testing.T) {
 	reservationExec(t, ctx, pool, `INSERT INTO advertisers VALUES (1);
 INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, remaining) VALUES (1, 60, 1, 1)`)
 	reservationCheck(t, ctx, pool, 101, 1, 1)
-	reservationExec(t, ctx, pool, `UPDATE checks SET deadline_at=statement_timestamp()`)
+	reservationExec(t, ctx, pool, `UPDATE checks SET deadline_at=$1`, time.Now().UTC())
 
 	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
@@ -281,12 +283,13 @@ func TestReservationRechecksQuotaAfterCandidateFilter(t *testing.T) {
 	reservationExec(t, ctx, pool, `INSERT INTO advertisers VALUES (1);
 INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, remaining) VALUES (1, 60, 1, 1), (1, 3600, 1, 1)`)
 	reservationCheck(t, ctx, pool, 101, 1, 1)
-	wrapped := reservationQuotaRead{Store: store, load: func(ctx context.Context, id int64) ([]domain.Quota, time.Time, error) {
+	wrapped := reservationQuotaRead{Store: store, load: func(ctx context.Context, id int64) ([]domain.Quota, error) {
 		// Make the selected advertiser's quota unavailable before the authoritative read.
-		_, err := store.DB(ctx).Exec(ctx, `UPDATE advertiser_quotas SET remaining=0, resets_at=statement_timestamp() + interval '1 minute', exhausted_at=statement_timestamp()
-WHERE advertiser_id=$1 AND period_seconds=60`, id)
+		now := time.Now().UTC()
+		_, err := store.DB(ctx).Exec(ctx, `UPDATE advertiser_quotas SET remaining=0, resets_at=$2, exhausted_at=$3
+WHERE advertiser_id=$1 AND period_seconds=60`, id, now.Add(time.Minute), now)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, err
 		}
 		return store.LoadQuotas(ctx, id)
 	}}
@@ -301,10 +304,10 @@ WHERE advertiser_id=$1 AND period_seconds=60`, id)
 
 type reservationQuotaRead struct {
 	*postgres.Store
-	load func(context.Context, int64) ([]domain.Quota, time.Time, error)
+	load func(context.Context, int64) ([]domain.Quota, error)
 }
 
-func (s reservationQuotaRead) LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, time.Time, error) {
+func (s reservationQuotaRead) LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, error) {
 	return s.load(ctx, id)
 }
 
@@ -317,12 +320,12 @@ INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, rem
 			reservationCheck(t, ctx, pool, 101, 1, 1)
 			var dispatch processing.DispatchStore = reservationDelayedWrite{Store: store}
 			if phase == "reading quotas" {
-				dispatch = reservationQuotaRead{Store: store, load: func(ctx context.Context, id int64) ([]domain.Quota, time.Time, error) {
-					quotas, now, err := store.LoadQuotas(ctx, id)
+				dispatch = reservationQuotaRead{Store: store, load: func(ctx context.Context, id int64) ([]domain.Quota, error) {
+					quotas, err := store.LoadQuotas(ctx, id)
 					if err != nil {
-						return nil, time.Time{}, err
+						return nil, err
 					}
-					return quotas, now, awaitReservationWindow(ctx, quotas[0].Period)
+					return quotas, awaitReservationWindow(ctx, quotas[0].Period)
 				}}
 			}
 
@@ -347,7 +350,6 @@ func (s reservationDelayedWrite) SaveQuotas(ctx context.Context, a domain.Advert
 }
 
 func awaitReservationWindow(ctx context.Context, period time.Duration) error {
-	// Use only the length of the window, not a local-wall-clock comparison with PostgreSQL.
 	timer := time.NewTimer(period)
 	defer timer.Stop()
 	select {
