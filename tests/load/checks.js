@@ -7,7 +7,7 @@ import { drainSeconds, loadProfile, pollSeconds, scenarioOptions } from './profi
 
 const profile = loadProfile(__ENV.PROFILE || 'baseline');
 const phases = Object.fromEntries(profile.phases.map(phase => [phase.name, phase]));
-const offers = prepareOffers(profile.offers);
+const offers = prepareOffers(profile);
 const hosts = ['http://app-a:8080', 'http://app-b:8080'];
 const routes = ['a_to_b', 'b_to_a'];
 const failures = ['post_rejected', 'get_rejected', 'post_transport', 'get_transport', 'invalid_responses', 'unexpected_pairs'];
@@ -114,37 +114,40 @@ export default function () {
       return;
     }
 
-    const other = hosts[1 - replica];
-    const url = http.url`${other}/checks/${id}`;
-    const interval = pollSeconds * 1000;
-    let nextPoll = Date.now() + interval;
-    while (nextPoll < cutoff) {
-      const wait = nextPoll - Date.now();
-      if (wait > 0) sleep(wait / 1000);
-      const now = Date.now();
-      if (now >= cutoff) break;
-      nextPoll = now + interval;
-      const response = request('GET', url, null, 200, get, {
-        timeout: `${cutoff - now}ms`,
-        tags: { name: 'GET /checks/{id}' },
-      });
-      if (!response) continue;
-      const received = Date.now();
-      if (received >= cutoff) break;
-      const result = resultCounts(json(response), id, phones, offers);
-      if (!result) {
-        invalid.add(1);
-        return;
-      }
-      if (result.counts.pending > 0) continue;
-      for (const status of terminalStatuses) pairs[status].add(result.counts[status]);
-      completed.add(1, { route: routes[replica] });
-      toDone.add(received - sent);
-      if (result.unexpected > 0) unexpected.add(result.unexpected);
-      return;
-    }
+    pollResult(hosts[1 - replica], id, phones, replica, sent, cutoff);
   } finally {
     settled.add(1);
+  }
+}
+
+function pollResult(host, id, phones, replica, sent, cutoff) {
+  const url = http.url`${host}/checks/${id}`;
+  const interval = pollSeconds * 1000;
+  let nextPoll = Date.now() + interval;
+  while (nextPoll < cutoff) {
+    const wait = nextPoll - Date.now();
+    if (wait > 0) sleep(wait / 1000);
+    const now = Date.now();
+    if (now >= cutoff) return;
+    nextPoll = now + interval;
+    const response = request('GET', url, null, 200, get, {
+      timeout: `${cutoff - now}ms`,
+      tags: { name: 'GET /checks/{id}' },
+    });
+    if (!response) continue;
+    const received = Date.now();
+    if (received >= cutoff) return;
+    const result = resultCounts(json(response), id, phones, offers);
+    if (!result) {
+      invalid.add(1);
+      return;
+    }
+    if (result.counts.pending > 0) continue;
+    for (const status of terminalStatuses) pairs[status].add(result.counts[status]);
+    completed.add(1, { route: routes[replica] });
+    toDone.add(received - sent);
+    if (result.unexpected > 0) unexpected.add(result.unexpected);
+    return;
   }
 }
 

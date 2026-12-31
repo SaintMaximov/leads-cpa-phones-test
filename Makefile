@@ -35,7 +35,7 @@ load-test: ## Run an isolated two-instance k6 profile (PROFILE=baseline)
 	run=$$(mktemp -d reports/load-XXXXXXXX); \
 	project=phones-$$(basename "$$run" | tr '[:upper:]' '[:lower:]'); \
 	stack() { docker compose -p "$$project" -f compose.yaml -f compose.load.yaml "$$@"; }; \
-	trap 'stack down -v --remove-orphans' EXIT; \
+	trap 'stack down -v --remove-orphans --rmi local' EXIT; \
 	trap 'exit 130' INT TERM; \
 	stack up --build --wait app-a app-b; \
 	echo "Report: $$run"; \

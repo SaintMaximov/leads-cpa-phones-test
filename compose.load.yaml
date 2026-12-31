@@ -10,6 +10,8 @@ services:
     ports: !reset []
     environment:
       LOG_LEVEL: ERROR
+      ADVERTISER_MOCK_CONFIG: config/advertiser_mock.yaml
+      ADVERTISER_TIMEOUT: 2s
   app-b:
     <<: *replica
   k6:
