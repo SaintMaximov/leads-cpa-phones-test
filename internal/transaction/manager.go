@@ -1,6 +1,11 @@
 package transaction
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+var ErrUnavailable = errors.New("database unavailable")
 
 // Manager runs a callback with a transaction bound to the supplied context.
 type Manager interface {

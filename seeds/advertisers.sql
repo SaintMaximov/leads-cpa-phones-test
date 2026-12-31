@@ -1,6 +1,5 @@
 BEGIN;
 
--- Repeat the ten batch profiles across the three groups of advertisers.
 INSERT INTO advertisers (id, max_batch_size)
 SELECT profile + id_offset, max_batch_size
 FROM (VALUES
@@ -18,7 +17,6 @@ FROM (VALUES
 CROSS JOIN generate_series(0, 20, 10) AS offsets (id_offset)
 ON CONFLICT (id) DO NOTHING;
 
--- The three groups have three, two, and one offers per advertiser.
 INSERT INTO offers (id, advertiser_id)
 SELECT 100 * advertiser_id + offer_number, advertiser_id
 FROM generate_series(1, 30) AS advertisers (advertiser_id)

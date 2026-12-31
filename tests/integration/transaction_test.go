@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/SaintMaximov/leads-cpa-phones-test/internal/postgres"
+	"github.com/SaintMaximov/leads-cpa-phones-test/internal/transaction"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,4 +26,15 @@ func TestRollback(t *testing.T) {
 	var count int
 	require.NoError(t, db.QueryRow(t.Context(), "SELECT count(*) FROM advertisers").Scan(&count))
 	require.Zero(t, count)
+}
+
+func TestUnavailableDatabase(t *testing.T) {
+	db := testPool(t)
+	db.Close()
+	store := postgres.New(db, time.Second)
+	err := store.WithinTransaction(t.Context(), func(context.Context) error {
+		t.Fatal("transaction started on a closed pool")
+		return nil
+	})
+	require.ErrorIs(t, err, transaction.ErrUnavailable)
 }
