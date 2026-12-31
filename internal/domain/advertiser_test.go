@@ -7,6 +7,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAdvertiser_TryReserve_Unlimited(t *testing.T) {
+	a := Advertiser{}
+	expiry, ok := a.TryReserve(time.Unix(100, 0))
+	require.True(t, ok)
+	require.True(t, expiry.IsZero())
+}
+
+func TestAdvertiser_TryReserve_EarliestWindow(t *testing.T) {
+	now := time.Unix(100, 0)
+	a := Advertiser{Quotas: []Quota{
+		{Limit: 1, Remaining: 1, Period: time.Minute},
+		{Limit: 1, Remaining: 1, Period: 5 * time.Second},
+	}}
+	expiry, ok := a.TryReserve(now)
+	require.True(t, ok)
+	require.Equal(t, now.Add(5*time.Second), expiry)
+	require.True(t, a.Blocks(now.Add(10*time.Second)))
+}
+
 func TestAdvertiser_TryReserve_Window(t *testing.T) {
 	start := time.Unix(100, 900000000)
 	a := Advertiser{Quotas: []Quota{{Limit: 2, Remaining: 2, Period: time.Second}}}

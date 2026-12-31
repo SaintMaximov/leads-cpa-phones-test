@@ -26,10 +26,10 @@ func TestStopAcceptingDuringCommitDrainsOnlyAdmittedBatch(t *testing.T) {
 	admission, stop := context.WithCancel(ctx)
 	defer stop()
 	// Signal shutdown after the DB confirms the reservation, before the goroutine is registered.
-	reserve := func(ctx context.Context, after int64, excluded []int64) (*domain.Batch, error) {
-		b, err := processing.ReserveBatch(ctx, store, store, after, excluded)
+	reserve := func(ctx context.Context, after int64, excluded []int64) (*domain.Batch, processing.ReservationInfo, error) {
+		b, info, err := processing.ReserveBatch(ctx, store, store, after, excluded)
 		stop()
-		return b, err
+		return b, info, err
 	}
 	calls := 0
 	client := resultsClient(func(ctx context.Context, id int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {

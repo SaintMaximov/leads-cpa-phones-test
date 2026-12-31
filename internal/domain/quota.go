@@ -1,6 +1,11 @@
 package domain
 
-import "time"
+import (
+	"errors"
+	"time"
+)
+
+var ErrInvalidQuota = errors.New("invalid advertiser quota")
 
 type Quota struct {
 	Limit                 int

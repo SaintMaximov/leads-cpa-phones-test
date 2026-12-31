@@ -52,7 +52,7 @@ func (f *Finalizer) RunOnce(admission, execute context.Context) (bool, error) {
 	quota, quotaErr := f.store.FindQuotaFinalizationAdvertisers(execute)
 	var failures error
 	if quotaErr != nil {
-		failures = f.reportFailure(execute, quotaErr, "find quota finalization candidates")
+		failures = f.reportFailure(execute, quotaErr, "find_quota_candidates")
 		quota = nil
 	}
 
@@ -61,7 +61,7 @@ func (f *Finalizer) RunOnce(admission, execute context.Context) (bool, error) {
 	}
 	due, dueErr := f.store.FindDeadlineFinalizationAdvertisers(execute)
 	if dueErr != nil {
-		failures = errors.Join(failures, f.reportFailure(execute, dueErr, "find deadline finalization candidates"))
+		failures = errors.Join(failures, f.reportFailure(execute, dueErr, "find_deadline_candidates"))
 		due = nil
 	}
 
@@ -98,7 +98,7 @@ func (f *Finalizer) finalizeCandidates(
 		}
 		full, err := f.finalizePending(execute, id)
 		if err != nil {
-			failures = errors.Join(failures, f.reportFailure(execute, err, "finalize pending tasks", "advertiser_id", id))
+			failures = errors.Join(failures, f.reportFailure(execute, err, "finalize_pending", "advertiser_id", id))
 		}
 		more = more || full
 	}
@@ -113,7 +113,7 @@ func (f *Finalizer) recoverExpired(ctx context.Context) (bool, error) {
 		return err
 	})
 	if err != nil {
-		return false, f.reportFailure(ctx, err, "finalize expired reservations")
+		return false, f.reportFailure(ctx, err, "recover_expired")
 	}
 	return recovered == finalizationPortion, nil
 }
@@ -174,7 +174,8 @@ func (f *Finalizer) reportFailure(
 	attrs ...any,
 ) error {
 	if ctx.Err() == nil {
-		f.log.ErrorContext(ctx, operation+" failed", attrs...)
+		attrs = append(attrs, "operation", operation, "reason", failureReason(err))
+		f.log.ErrorContext(ctx, "finalization failed", attrs...)
 	}
 	return fmt.Errorf("%s: %w", operation, err)
 }

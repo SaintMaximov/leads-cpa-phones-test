@@ -26,6 +26,13 @@ type DispatchStore interface {
 
 var errReservationExpired = errors.New("reservation expired before commit")
 
+// ReservationInfo identifies the failed operation without exposing the underlying error.
+type ReservationInfo struct {
+	Operation    string
+	AdvertiserID int64
+	Selected     bool
+}
+
 // ReserveBatch returns work only after the tasks and quota spend have committed.
 func ReserveBatch(
 	ctx context.Context,
@@ -33,47 +40,53 @@ func ReserveBatch(
 	store DispatchStore,
 	after int64,
 	excluded []int64,
-) (*domain.Batch, error) {
+) (*domain.Batch, ReservationInfo, error) {
 	var batch *domain.Batch
+	info := ReservationInfo{Operation: "begin"}
 	err := tx.WithinTransaction(ctx, func(ctx context.Context) error {
-		var err error
-		batch, err = reserveInTransaction(ctx, store, after, excluded)
-		return err
+		info.Operation = "select_candidate"
+		advertiser, found, err := store.LockDispatchCandidate(ctx, after, excluded)
+		if err != nil {
+			return err
+		}
+		if found {
+			info.AdvertiserID, info.Selected = advertiser.ID, true
+			batch, err = reserveForAdvertiser(ctx, store, advertiser, &info)
+			if err != nil {
+				return err
+			}
+		}
+		info.Operation = "commit"
+		return nil
 	})
 	if errors.Is(err, errReservationExpired) {
-		return nil, nil
+		return nil, ReservationInfo{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, info, fmt.Errorf("%s: %w", info.Operation, err)
 	}
-	return batch, nil
+	return batch, ReservationInfo{}, nil
 }
 
-func reserveInTransaction(
+func reserveForAdvertiser(
 	ctx context.Context,
 	store DispatchStore,
-	after int64,
-	excluded []int64,
+	advertiser domain.Advertiser,
+	info *ReservationInfo,
 ) (*domain.Batch, error) {
-	advertiser, found, err := store.LockDispatchCandidate(ctx, after, excluded)
-	if err != nil {
-		return nil, fmt.Errorf("select dispatch candidate: %w", err)
-	}
-	if !found {
-		return nil, nil
-	}
-
 	// Include time spent loading quotas in the reservation window.
 	reservedAt := time.Now().UTC().Truncate(time.Microsecond)
 	quotas, err := store.LoadQuotas(ctx, advertiser.ID)
 	if err != nil {
-		return nil, fmt.Errorf("load dispatch quotas: %w", err)
+		info.Operation = "load_quotas"
+		return nil, err
 	}
 	advertiser.Quotas = quotas
 
 	tasks, err := store.PendingTasks(ctx, advertiser.ID, advertiser.BatchSize())
 	if err != nil {
-		return nil, fmt.Errorf("load dispatch tasks: %w", err)
+		info.Operation = "load_tasks"
+		return nil, err
 	}
 	now := time.Now().UTC()
 	tasks = launchableTasks(tasks, now)
@@ -91,10 +104,12 @@ func reserveInTransaction(
 	earliestDeadline := markTasksReserved(tasks, expiresAt)
 	reserved := domain.Batch{AdvertiserID: advertiser.ID, Tasks: tasks}
 	if err := store.SaveQuotas(ctx, advertiser); err != nil {
-		return nil, fmt.Errorf("save dispatch quotas: %w", err)
+		info.Operation = "save_quotas"
+		return nil, err
 	}
 	if err := store.SaveReservations(ctx, reserved); err != nil {
-		return nil, fmt.Errorf("save reservations: %w", err)
+		info.Operation = "save_reservations"
+		return nil, err
 	}
 	// If any task expired while saving, roll back the whole batch and quota spend.
 	if !time.Now().UTC().Before(earliestDeadline) {
@@ -117,9 +132,7 @@ func markTasksReserved(tasks []domain.Task, expiresAt time.Time) time.Time {
 	earliestDeadline := tasks[0].LaunchDeadlineAt
 	for i := range tasks {
 		task := &tasks[i]
-		check := domain.Check{DeadlineAt: task.LaunchDeadlineAt}
-		task.LaunchDeadlineAt = check.LaunchDeadline(expiresAt)
-		task.Status = domain.TaskReserved
+		task.Reserve(expiresAt)
 		if task.LaunchDeadlineAt.Before(earliestDeadline) {
 			earliestDeadline = task.LaunchDeadlineAt
 		}

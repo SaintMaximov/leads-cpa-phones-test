@@ -1,7 +1,10 @@
 package processing
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -14,6 +17,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestDispatcherBacksOffAndRedactsReservationErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		var logs bytes.Buffer
+		var calls int
+		reserve := func(context.Context, int64, []int64) (*domain.Batch, ReservationInfo, error) {
+			calls++
+			if calls == 2 {
+				stop()
+				return nil, ReservationInfo{}, nil
+			}
+			return nil, ReservationInfo{Operation: "select_candidate"}, errors.New("private driver detail")
+		}
+		dispatcher := NewDispatcher(reserve, nil, 1, 1, slog.New(slog.NewJSONHandler(&logs, nil)))
+		start := time.Now()
+		dispatcher.Run(ctx, ctx)
+		require.Positive(t, time.Since(start), "failed polls must not spin")
+
+		var event map[string]any
+		require.NoError(t, json.Unmarshal(logs.Bytes(), &event))
+		require.Equal(t, "select_candidate", event["operation"])
+		require.Equal(t, "database_error", event["reason"])
+		require.NotContains(t, event, "advertiser_id")
+		require.NotContains(t, logs.String(), "private driver detail")
+	})
+}
+
 func TestSlowAdvertiserDoesNotStarveOthers(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
@@ -22,13 +53,13 @@ func TestSlowAdvertiserDoesNotStarveOthers(t *testing.T) {
 	started := make(chan int64, 3)
 	release := make(chan struct{})
 	var calls atomic.Int32
-	reserve := func(ctx context.Context, after int64, excluded []int64) (*domain.Batch, error) {
+	reserve := func(_ context.Context, _ int64, excluded []int64) (*domain.Batch, ReservationInfo, error) {
 		calls.Add(1)
 		id := int64(1)
 		if slices.Contains(excluded, id) {
 			id = 2
 		}
-		return &domain.Batch{AdvertiserID: id}, nil
+		return &domain.Batch{AdvertiserID: id}, ReservationInfo{}, nil
 	}
 	work := func(ctx context.Context, b domain.Batch) error {
 		started <- b.AdvertiserID
@@ -67,12 +98,12 @@ func TestStopDuringReservation(t *testing.T) {
 	stop, drain := context.WithCancel(ctx)
 	defer drain()
 	var processed atomic.Int32
-	reserve := func(ctx context.Context, _ int64, _ []int64) (*domain.Batch, error) {
+	reserve := func(ctx context.Context, _ int64, _ []int64) (*domain.Batch, ReservationInfo, error) {
 		drain()
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, ReservationInfo{}, err
 		}
-		return &domain.Batch{AdvertiserID: 1}, nil
+		return &domain.Batch{AdvertiserID: 1}, ReservationInfo{}, nil
 	}
 	work := func(ctx context.Context, _ domain.Batch) error {
 		if ctx.Err() == nil {
@@ -94,8 +125,8 @@ func TestDispatcherWaitsForCanceledWorkerToReturn(t *testing.T) {
 		defer release()
 		started := make(chan struct{})
 		canceled := make(chan struct{})
-		reserve := func(context.Context, int64, []int64) (*domain.Batch, error) {
-			return &domain.Batch{AdvertiserID: 1}, nil
+		reserve := func(context.Context, int64, []int64) (*domain.Batch, ReservationInfo, error) {
+			return &domain.Batch{AdvertiserID: 1}, ReservationInfo{}, nil
 		}
 		work := func(ctx context.Context, _ domain.Batch) error {
 			close(started)

@@ -31,7 +31,7 @@ func (s *Store) LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, error
 			ExhaustedAt: exhausted.Time,
 		}
 		if !q.Valid() {
-			return errors.New("invalid advertiser quota")
+			return domain.ErrInvalidQuota
 		}
 		quotas = append(quotas, q)
 		return nil

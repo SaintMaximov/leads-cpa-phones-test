@@ -38,7 +38,7 @@ func TestCheckAcrossInstances(t *testing.T) {
 	worker := processing.NewWorker(store, mock, 2*time.Second, 3*time.Second, 2, log)
 	var cursor int64
 	for range 2 {
-		batch, err := processing.ReserveBatch(ctx, store, store, cursor, nil)
+		batch, _, err := processing.ReserveBatch(ctx, store, store, cursor, nil)
 		require.NoError(t, err)
 		require.NotNil(t, batch)
 		cursor = batch.AdvertiserID
@@ -78,7 +78,7 @@ func TestAllOffersShareAdvertiserCalls(t *testing.T) {
 	w := processing.NewWorker(store, client, 2*time.Second, 3*time.Second, 2, log)
 	var cursor int64
 	for range 30 {
-		b, err := processing.ReserveBatch(t.Context(), store, store, cursor, nil)
+		b, _, err := processing.ReserveBatch(t.Context(), store, store, cursor, nil)
 		require.NoError(t, err)
 		require.NotNil(t, b)
 		cursor = b.AdvertiserID

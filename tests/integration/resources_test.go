@@ -30,7 +30,7 @@ func TestLostSessionCannotHoldAdvertiserIndefinitely(t *testing.T) {
 	_, err = survivor.Exec(ctx, "SELECT id FROM advertisers WHERE id=10 FOR NO KEY UPDATE")
 	require.NoError(t, err)
 	store := postgres.New(survivor, 3*time.Second)
-	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	require.Len(t, batch.Tasks, 2)

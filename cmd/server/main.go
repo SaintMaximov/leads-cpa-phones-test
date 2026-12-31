@@ -54,7 +54,7 @@ func run(stop context.Context, cfg config.Config, log *slog.Logger) error {
 	store := postgres.New(pool, config.DBTimeout)
 	handler := api.Limit(api.New(checks.New(store, store, cfg.QuotaWait), log), cfg.APIConcurrency, log)
 	worker := processing.NewWorker(store, client, cfg.AdvertiserTimeout, config.DBTimeout, cfg.WorkerDBConcurrency, log.With("component", "worker"))
-	reserve := func(ctx context.Context, after int64, excluded []int64) (*domain.Batch, error) {
+	reserve := func(ctx context.Context, after int64, excluded []int64) (*domain.Batch, processing.ReservationInfo, error) {
 		return processing.ReserveBatch(ctx, store, store, after, excluded)
 	}
 	dispatcher := processing.NewDispatcher(reserve, worker.Process, cfg.Workers, cfg.PerAdvertiser, log.With("component", "dispatcher"))

@@ -30,3 +30,10 @@ type Task struct {
 }
 
 func (t Task) CanLaunch(now time.Time) bool { return now.Before(t.LaunchDeadlineAt) }
+
+func (t *Task) Reserve(quotaExpiresAt time.Time) {
+	t.Status = TaskReserved
+	if !quotaExpiresAt.IsZero() && quotaExpiresAt.Before(t.LaunchDeadlineAt) {
+		t.LaunchDeadlineAt = quotaExpiresAt
+	}
+}

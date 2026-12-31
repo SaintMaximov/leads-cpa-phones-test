@@ -1,7 +1,10 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -68,6 +71,52 @@ func reservationCount(
 	require.Equal(t, expected, count)
 }
 
+func TestDispatcherProcessesHealthyAdvertiserDespiteInvalidQuota(t *testing.T) {
+	ctx, pool, store := reservationSetup(t)
+	reservationExec(t, ctx, pool, `INSERT INTO advertisers VALUES (1), (2);
+INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, remaining)
+VALUES (1, 60, 1, -1), (2, 60, 1, 1)`)
+	reservationCheck(t, ctx, pool, 101, 1, 1)
+	reservationCheck(t, ctx, pool, 102, 2, 1)
+
+	admission, stop := context.WithCancel(ctx)
+	defer stop()
+	var logs bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&logs, nil))
+	reserve := func(ctx context.Context, after int64, excluded []int64) (*domain.Batch, processing.ReservationInfo, error) {
+		return processing.ReserveBatch(ctx, store, store, after, excluded)
+	}
+	client := resultsClient(func(_ context.Context, id int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {
+		if id == 2 {
+			stop()
+		}
+		return map[domain.Phone]domain.Membership{phones[0]: domain.MembershipPresent}, nil
+	})
+	worker := processing.NewWorker(store, client, time.Second, 3*time.Second, 1, log)
+	processing.NewDispatcher(reserve, worker.Process, 1, 1, log).Run(admission, ctx)
+
+	require.NoError(t, ctx.Err())
+	reservationCount(t, ctx, pool, 1, domain.TaskPending, 1)
+	reservationCount(t, ctx, pool, 2, domain.TaskDuplicate, 1)
+
+	var entry struct {
+		AdvertiserID int64  `json:"advertiser_id"`
+		Operation    string `json:"operation"`
+		Reason       string `json:"reason"`
+	}
+	require.NoError(t, json.NewDecoder(bytes.NewReader(logs.Bytes())).Decode(&entry))
+	require.EqualValues(t, 1, entry.AdvertiserID)
+	require.Equal(t, "load_quotas", entry.Operation)
+	require.Equal(t, "invalid_quota", entry.Reason)
+	for _, id := range []int64{101, 102} {
+		var publicID, phone string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT c.public_id::text, p.phone
+FROM checks c JOIN check_phones p ON p.check_id = c.id WHERE c.id = $1`, id).Scan(&publicID, &phone))
+		require.NotContains(t, logs.String(), publicID)
+		require.NotContains(t, logs.String(), phone)
+	}
+}
+
 func TestReservationOrder(t *testing.T) {
 	ctx, pool, store := reservationSetup(t)
 	reservationExec(t, ctx, pool, `INSERT INTO advertisers VALUES (1, 4)`)
@@ -80,7 +129,7 @@ func TestReservationOrder(t *testing.T) {
 		{{102, 2}, {103, 2}, {101, 3}, {102, 3}},
 		{{101, 4}},
 	} {
-		batch, err := processing.ReserveBatch(ctx, store, store, 1, nil)
+		batch, _, err := processing.ReserveBatch(ctx, store, store, 1, nil)
 		require.NoError(t, err)
 		require.NotNil(t, batch)
 		got := make([][2]int64, len(batch.Tasks))
@@ -104,18 +153,18 @@ func TestReservationSkipsAdvertiserLockWithoutBlockingForeignKey(t *testing.T) {
 			if err := fn(ctx); err != nil {
 				return err
 			}
-			batch, err := processing.ReserveBatch(outer, store, store, 0, nil)
+			batch, _, err := processing.ReserveBatch(outer, store, store, 0, nil)
 			require.NoError(t, err)
 			require.NotNil(t, batch)
 			require.EqualValues(t, 2, batch.AdvertiserID)
-			batch, err = processing.ReserveBatch(outer, store, store, 0, nil)
+			batch, _, err = processing.ReserveBatch(outer, store, store, 0, nil)
 			require.NoError(t, err)
 			require.Nil(t, batch)
 			reservationCheck(t, outer, pool, 103, 1, 1)
 			return nil
 		})
 	})
-	batch, err := processing.ReserveBatch(ctx, hold, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, hold, store, 0, nil)
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	require.EqualValues(t, 1, batch.AdvertiserID)
@@ -136,7 +185,7 @@ INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, rem
 	for range 2 {
 		go func() {
 			<-start
-			b, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+			b, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 			outcomes <- outcome{b, err}
 		}()
 	}
@@ -150,7 +199,7 @@ INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, rem
 		}
 	}
 	require.Equal(t, 1, issued)
-	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
 	require.Nil(t, batch)
 	reservationCount(t, ctx, pool, 1, domain.TaskReserved, 1)
@@ -174,7 +223,7 @@ WHEN (OLD.phone_position = 2 AND NEW.status = 'reserved') EXECUTE FUNCTION suppr
 		reservationExec(t, cleanup, pool, `DROP TRIGGER suppress_reservation_task_update ON check_tasks; DROP FUNCTION suppress_reservation_task_update()`)
 	})
 
-	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.Error(t, err)
 	require.Nil(t, batch)
 	reservationCount(t, ctx, pool, 1, domain.TaskPending, 2)
@@ -205,10 +254,10 @@ func TestReservationNeedsCommitAcknowledgment(t *testing.T) {
 		return transaction.ErrUnavailable
 	})
 
-	batch, err := processing.ReserveBatch(ctx, manager, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, manager, store, 0, nil)
 	require.ErrorIs(t, err, transaction.ErrUnavailable)
 	require.Nil(t, batch)
-	batch, err = processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err = processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
 	require.Nil(t, batch)
 	reservationCount(t, ctx, pool, 1, domain.TaskReserved, 1)
@@ -233,7 +282,7 @@ func TestReservationBatchSizes(t *testing.T) {
 				reservationCheck(t, ctx, pool, 102, 1, 1)
 			}
 			for _, want := range tc.batches {
-				batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+				batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 				require.NoError(t, err)
 				require.NotNil(t, batch)
 				require.Len(t, batch.Tasks, want)
@@ -250,7 +299,7 @@ func TestReservationCountsTasksBeforeDeduplicatingPhones(t *testing.T) {
 	}
 	reservationExec(t, ctx, pool, `UPDATE check_phones SET phone=(SELECT phone FROM check_phones WHERE check_id=101) WHERE check_id=102`)
 
-	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	require.Len(t, batch.Tasks, 3)
@@ -270,14 +319,14 @@ VALUES (2, 60, 1, 0, $1, $2)`, now.Add(time.Minute), now)
 
 	var cursor int64
 	for _, want := range []int64{1, 3, 1} {
-		batch, err := processing.ReserveBatch(ctx, store, store, cursor, []int64{4})
+		batch, _, err := processing.ReserveBatch(ctx, store, store, cursor, []int64{4})
 		require.NoError(t, err)
 		require.NotNil(t, batch)
 		require.Equal(t, want, batch.AdvertiserID)
 		cursor = batch.AdvertiserID
 	}
 	reservationExec(t, ctx, pool, `UPDATE advertiser_quotas SET resets_at=$1 WHERE advertiser_id=2`, time.Now().UTC())
-	batch, err := processing.ReserveBatch(ctx, store, store, cursor, []int64{4})
+	batch, _, err := processing.ReserveBatch(ctx, store, store, cursor, []int64{4})
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	require.EqualValues(t, 2, batch.AdvertiserID)
@@ -290,7 +339,7 @@ INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, rem
 	reservationCheck(t, ctx, pool, 101, 1, 1)
 	reservationExec(t, ctx, pool, `UPDATE checks SET deadline_at=$1`, time.Now().UTC())
 
-	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
 	require.Nil(t, batch)
 	var remaining int
@@ -313,7 +362,7 @@ WHERE advertiser_id=$1 AND period_seconds=60`, id, now.Add(time.Minute), now)
 		}
 		return store.LoadQuotas(ctx, id)
 	}}
-	batch, err := processing.ReserveBatch(ctx, store, wrapped, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, wrapped, 0, nil)
 	require.NoError(t, err)
 	require.Nil(t, batch)
 	reservationCount(t, ctx, pool, 1, domain.TaskPending, 1)
@@ -349,7 +398,7 @@ INSERT INTO advertiser_quotas (advertiser_id, period_seconds, request_limit, rem
 				}}
 			}
 
-			batch, err := processing.ReserveBatch(ctx, store, dispatch, 0, nil)
+			batch, _, err := processing.ReserveBatch(ctx, store, dispatch, 0, nil)
 			require.NoError(t, err)
 			require.Nil(t, batch)
 			reservationCount(t, ctx, pool, 1, domain.TaskPending, 1)

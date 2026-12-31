@@ -197,7 +197,7 @@ func TestResultsWorkerDoesNotResendAfterDatabaseWriteFails(t *testing.T) {
 	reservationExec(t, ctx, pool, `INSERT INTO advertiser_quotas
  (advertiser_id, period_seconds, request_limit, remaining) VALUES (10, 3600, 2, 2)`)
 	reservationCheck(t, ctx, pool, 101, 10, 1)
-	batch, err := processing.ReserveBatch(ctx, store, store, 0, nil)
+	batch, _, err := processing.ReserveBatch(ctx, store, store, 0, nil)
 	require.NoError(t, err)
 	require.NotNil(t, batch)
 	require.Len(t, batch.Tasks, 1)
@@ -228,7 +228,7 @@ func TestResultsWorkerDoesNotResendAfterDatabaseWriteFails(t *testing.T) {
 
 	// The reservation is still fresh and a second request is affordable, but another instance cannot pick up this task.
 	require.True(t, task.CanLaunch(time.Now().UTC()))
-	retry, err := processing.ReserveBatch(ctx, other, other, 0, nil)
+	retry, _, err := processing.ReserveBatch(ctx, other, other, 0, nil)
 	require.NoError(t, err)
 	require.Nil(t, retry)
 
