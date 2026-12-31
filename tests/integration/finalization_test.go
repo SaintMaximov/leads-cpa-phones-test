@@ -102,6 +102,22 @@ func TestFinalizerSkipsAdvertiserBeingReserved(t *testing.T) {
 	assertFinalizationStatus(t, db, held, "reserved")
 }
 
+func TestRecoveryLimitsExpiredReservationsToOnePortion(t *testing.T) {
+	ctx, pool, store := reservationSetup(t)
+	reservationExec(t, ctx, pool, `INSERT INTO advertisers (id) VALUES (1)`)
+	reservationCheck(t, ctx, pool, 101, 1, 3000)
+	reservationExec(t, ctx, pool, `UPDATE checks SET deadline_at = $1`, time.Now().UTC().Add(-time.Hour))
+	reservationExec(t, ctx, pool, `ANALYZE check_tasks`)
+	reservationExec(t, ctx, pool, `UPDATE check_tasks SET status = 'reserved'`)
+
+	finalizer := processing.NewFinalizer(store, store, time.Minute, slog.Default())
+	more, err := finalizer.RunOnce(ctx, ctx)
+	require.NoError(t, err)
+	require.True(t, more)
+	reservationCount(t, ctx, pool, 1, "error", 1000)
+	reservationCount(t, ctx, pool, 1, "reserved", 2000)
+}
+
 func TestFinalizerRecoversOnlyAvailableExpiredReserves(t *testing.T) {
 	db := testPool(t)
 	ctx := t.Context()

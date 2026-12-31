@@ -79,17 +79,15 @@ func (s *Store) UpdatePendingFinalizationTasks(ctx context.Context, id int64, ta
 }
 
 func (s *Store) FinalizeExpiredReservations(ctx context.Context, delay time.Duration, limit int) (int64, error) {
+	// Evaluate the limit once. Locked row locations are valid within this statement.
 	tag, err := s.DB(ctx).Exec(ctx, `
-		UPDATE check_tasks t SET status = 'error'
-		FROM (
-			SELECT r.check_id, r.phone_position, r.advertiser_id
-			FROM check_tasks r JOIN checks c ON c.id = r.check_id
-			WHERE r.status = 'reserved' AND c.deadline_at <= $1
-			ORDER BY r.check_id, r.phone_position, r.advertiser_id
-			LIMIT $2 FOR UPDATE OF r SKIP LOCKED
-		) expired
-		WHERE t.status = 'reserved'
-		  AND (t.check_id, t.phone_position, t.advertiser_id) =
-		      (expired.check_id, expired.phone_position, expired.advertiser_id)`, time.Now().UTC().Add(-delay), limit)
+		UPDATE check_tasks SET status = 'error'
+		WHERE status = 'reserved' AND ctid = ANY(ARRAY(
+			SELECT t.ctid
+			FROM check_tasks t JOIN checks c ON c.id = t.check_id
+			WHERE t.status = 'reserved' AND c.deadline_at <= $1
+			ORDER BY t.check_id, t.phone_position, t.advertiser_id
+			LIMIT $2 FOR UPDATE OF t SKIP LOCKED
+		))`, time.Now().UTC().Add(-delay), limit)
 	return tag.RowsAffected(), err
 }

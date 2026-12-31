@@ -30,18 +30,16 @@ func reservationExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql 
 func reservationCheck(t *testing.T, ctx context.Context, pool *pgxpool.Pool, checkID, advertiserID int64, size int) {
 	t.Helper()
 	now := time.Now().UTC()
-	reservationExec(t, ctx, pool, `WITH inserted AS (
-    INSERT INTO checks (id, public_id, created_at, deadline_at) OVERRIDING SYSTEM VALUE
-    VALUES ($1, gen_random_uuid(), $4, $5)
-    RETURNING id
-), phones AS (
-    INSERT INTO check_phones (check_id, position, phone)
-    SELECT id, n, '7' || lpad((id*10000 + n)::text, 10, '0')
-    FROM inserted CROSS JOIN generate_series(1, $3::integer) AS n
-    RETURNING check_id, position
-)
-INSERT INTO check_tasks (check_id, phone_position, advertiser_id)
-SELECT check_id, position, $2 FROM phones`, checkID, advertiserID, size, now, now.Add(time.Minute))
+	reservationExec(t, ctx, pool, `
+		INSERT INTO checks (id, public_id, created_at, deadline_at) OVERRIDING SYSTEM VALUE
+		VALUES ($1, gen_random_uuid(), $2, $3)`, checkID, now, now.Add(time.Minute))
+	reservationExec(t, ctx, pool, `
+		INSERT INTO check_phones (check_id, position, phone)
+		SELECT $1, n, '7' || lpad(($1::bigint * 10000 + n)::text, 10, '0')
+		FROM generate_series(1, $2::integer) AS n`, checkID, size)
+	reservationExec(t, ctx, pool, `
+		INSERT INTO check_tasks (check_id, phone_position, advertiser_id)
+		SELECT check_id, position, $2 FROM check_phones WHERE check_id = $1`, checkID, advertiserID)
 }
 
 func reservationCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, advertiserID int64, status domain.TaskStatus, expected int) {
