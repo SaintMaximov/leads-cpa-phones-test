@@ -188,21 +188,31 @@ type finalizationCandidateFailures struct {
 	quota, deadlines bool
 }
 
-func (s finalizationCandidateFailures) FindQuotaFinalizationAdvertisers(ctx context.Context) ([]int64, error) {
+func (s finalizationCandidateFailures) FindQuotaFinalizationAdvertisers(
+	ctx context.Context,
+) ([]int64, error) {
 	if s.quota {
 		return nil, errors.New("quota search unavailable")
 	}
 	return s.Store.FindQuotaFinalizationAdvertisers(ctx)
 }
 
-func (s finalizationCandidateFailures) FindDeadlineFinalizationAdvertisers(ctx context.Context) ([]int64, error) {
+func (s finalizationCandidateFailures) FindDeadlineFinalizationAdvertisers(
+	ctx context.Context,
+) ([]int64, error) {
 	if s.deadlines {
 		return nil, errors.New("deadline search unavailable")
 	}
 	return s.Store.FindDeadlineFinalizationAdvertisers(ctx)
 }
 
-func insertFinalizationTask(t *testing.T, db *pgxpool.Pool, advertiserID int64, deadline time.Time, status string) int64 {
+func insertFinalizationTask(
+	t *testing.T,
+	db *pgxpool.Pool,
+	advertiserID int64,
+	deadline time.Time,
+	status string,
+) int64 {
 	t.Helper()
 	ctx := t.Context()
 	var id int64

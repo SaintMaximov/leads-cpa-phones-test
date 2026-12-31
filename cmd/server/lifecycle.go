@@ -13,7 +13,14 @@ import (
 
 // Admission stops at the signal. Already admitted HTTP requests and workers share
 // a separate cancellation signal and a single deadline for the entire drain.
-func serve(stop context.Context, listener net.Listener, handler http.Handler, budget time.Duration, background func(context.Context, context.Context), closePool func()) error {
+func serve(
+	stop context.Context,
+	listener net.Listener,
+	handler http.Handler,
+	budget time.Duration,
+	background func(context.Context, context.Context),
+	closePool func(),
+) error {
 	admission, stopAdmission := context.WithCancel(stop)
 	defer stopAdmission()
 	execute, abort := context.WithCancel(context.Background())

@@ -13,7 +13,11 @@ type Client struct {
 	advertisers map[int64]profile
 }
 
-func (c *Client) Check(ctx context.Context, advertiserID int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {
+func (c *Client) Check(
+	ctx context.Context,
+	advertiserID int64,
+	phones []domain.Phone,
+) (map[domain.Phone]domain.Membership, error) {
 	p, ok := c.advertisers[advertiserID]
 	if !ok {
 		p = c.fallback
@@ -41,7 +45,11 @@ func (c *Client) Check(ctx context.Context, advertiserID int64, phones []domain.
 	return results, nil
 }
 
-func recordMembership(results map[domain.Phone]domain.Membership, phone domain.Phone, membership domain.Membership) {
+func recordMembership(
+	results map[domain.Phone]domain.Membership,
+	phone domain.Phone,
+	membership domain.Membership,
+) {
 	if previous, exists := results[phone]; exists && previous != membership {
 		membership = domain.MembershipUnknown
 	}

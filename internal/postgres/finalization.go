@@ -51,7 +51,12 @@ func (s *Store) LockFinalizationAdvertiser(ctx context.Context, id int64) (bool,
 	return err == nil, err
 }
 
-func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, through time.Time, limit int) ([]domain.Task, error) {
+func (s *Store) LockPendingFinalizationTasks(
+	ctx context.Context,
+	id int64,
+	through time.Time,
+	limit int,
+) ([]domain.Task, error) {
 	rows, err := s.DB(ctx).Query(ctx, `
 		SELECT t.check_id, t.phone_position, c.deadline_at
 		FROM check_tasks t JOIN checks c ON c.id = t.check_id
@@ -68,7 +73,11 @@ func (s *Store) LockPendingFinalizationTasks(ctx context.Context, id int64, thro
 	})
 }
 
-func (s *Store) UpdatePendingFinalizationTasks(ctx context.Context, id int64, tasks []domain.Task) (int64, error) {
+func (s *Store) UpdatePendingFinalizationTasks(
+	ctx context.Context,
+	id int64,
+	tasks []domain.Task,
+) (int64, error) {
 	checkIDs, positions, statuses := resultColumns(tasks)
 	tag, err := s.DB(ctx).Exec(ctx, `
 		UPDATE check_tasks t SET status = u.status
@@ -78,7 +87,11 @@ func (s *Store) UpdatePendingFinalizationTasks(ctx context.Context, id int64, ta
 	return tag.RowsAffected(), err
 }
 
-func (s *Store) FinalizeExpiredReservations(ctx context.Context, delay time.Duration, limit int) (int64, error) {
+func (s *Store) FinalizeExpiredReservations(
+	ctx context.Context,
+	delay time.Duration,
+	limit int,
+) (int64, error) {
 	// Evaluate the limit once. Locked row locations are valid within this statement.
 	tag, err := s.DB(ctx).Exec(ctx, `
 		UPDATE check_tasks SET status = 'error'

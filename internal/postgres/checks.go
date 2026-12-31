@@ -35,7 +35,11 @@ func (s *Store) FindOffers(ctx context.Context, ids []int64) (map[int64]domain.O
 	return byID, nil
 }
 
-func (s *Store) InsertCheck(ctx context.Context, check domain.Check, advertiserIDs []int64) (string, error) {
+func (s *Store) InsertCheck(
+	ctx context.Context,
+	check domain.Check,
+	advertiserIDs []int64,
+) (string, error) {
 	db := s.DB(ctx)
 	var checkID int64
 	var publicID string

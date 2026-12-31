@@ -18,7 +18,12 @@ type FinalizationStore interface {
 	FindDeadlineFinalizationAdvertisers(ctx context.Context) ([]int64, error)
 	LockFinalizationAdvertiser(ctx context.Context, id int64) (bool, error)
 	LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, error)
-	LockPendingFinalizationTasks(ctx context.Context, id int64, through time.Time, limit int) ([]domain.Task, error)
+	LockPendingFinalizationTasks(
+		ctx context.Context,
+		id int64,
+		through time.Time,
+		limit int,
+	) ([]domain.Task, error)
 	UpdatePendingFinalizationTasks(ctx context.Context, id int64, tasks []domain.Task) (int64, error)
 	FinalizeExpiredReservations(ctx context.Context, delay time.Duration, limit int) (int64, error)
 }
@@ -30,7 +35,12 @@ type Finalizer struct {
 	log           *slog.Logger
 }
 
-func NewFinalizer(store FinalizationStore, tx transaction.Manager, recoveryDelay time.Duration, logger *slog.Logger) *Finalizer {
+func NewFinalizer(
+	store FinalizationStore,
+	tx transaction.Manager,
+	recoveryDelay time.Duration,
+	logger *slog.Logger,
+) *Finalizer {
 	return &Finalizer{store: store, tx: tx, recoveryDelay: recoveryDelay, log: logger}
 }
 
@@ -71,7 +81,10 @@ func finalizationAdmissionErr(admission, execute context.Context) error {
 	return execute.Err()
 }
 
-func (f *Finalizer) finalizeCandidates(admission, execute context.Context, quota, due []int64) (bool, error) {
+func (f *Finalizer) finalizeCandidates(
+	admission, execute context.Context,
+	quota, due []int64,
+) (bool, error) {
 	var failures error
 	var more bool
 	seen := make(map[int64]bool, len(quota)+len(due))
@@ -154,7 +167,12 @@ func (f *Finalizer) finalizePendingInTransaction(ctx context.Context, id int64) 
 	return len(tasks) == finalizationPortion && changed > 0, err
 }
 
-func (f *Finalizer) reportFailure(ctx context.Context, err error, operation string, attrs ...any) error {
+func (f *Finalizer) reportFailure(
+	ctx context.Context,
+	err error,
+	operation string,
+	attrs ...any,
+) error {
 	if ctx.Err() == nil {
 		f.log.ErrorContext(ctx, operation+" failed", attrs...)
 	}

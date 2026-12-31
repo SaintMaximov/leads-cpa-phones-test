@@ -21,13 +21,25 @@ func reservationSetup(t *testing.T) (context.Context, *pgxpool.Pool, *postgres.S
 	return ctx, pool, postgres.New(pool, 3*time.Second)
 }
 
-func reservationExec(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) {
+func reservationExec(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	sql string,
+	args ...any,
+) {
 	t.Helper()
 	_, err := pool.Exec(ctx, sql, args...)
 	require.NoError(t, err)
 }
 
-func reservationCheck(t *testing.T, ctx context.Context, pool *pgxpool.Pool, checkID, advertiserID int64, size int) {
+func reservationCheck(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	checkID, advertiserID int64,
+	size int,
+) {
 	t.Helper()
 	now := time.Now().UTC()
 	reservationExec(t, ctx, pool, `
@@ -42,7 +54,14 @@ func reservationCheck(t *testing.T, ctx context.Context, pool *pgxpool.Pool, che
 		SELECT check_id, position, $2 FROM check_phones WHERE check_id = $1`, checkID, advertiserID)
 }
 
-func reservationCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, advertiserID int64, status domain.TaskStatus, expected int) {
+func reservationCount(
+	t *testing.T,
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	advertiserID int64,
+	status domain.TaskStatus,
+	expected int,
+) {
 	t.Helper()
 	var count int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM check_tasks WHERE advertiser_id=$1 AND status=$2`, advertiserID, status).Scan(&count))
@@ -168,7 +187,10 @@ WHEN (OLD.phone_position = 2 AND NEW.status = 'reserved') EXECUTE FUNCTION suppr
 
 type reservationManagerFunc func(context.Context, func(context.Context) error) error
 
-func (m reservationManagerFunc) WithinTransaction(ctx context.Context, fn func(context.Context) error) error {
+func (m reservationManagerFunc) WithinTransaction(
+	ctx context.Context,
+	fn func(context.Context) error,
+) error {
 	return m(ctx, fn)
 }
 

@@ -124,6 +124,10 @@ func (c *launchTestContext) Deadline() (time.Time, bool) {
 
 type launchTestClient func(context.Context, int64, []domain.Phone) (map[domain.Phone]domain.Membership, error)
 
-func (f launchTestClient) Check(ctx context.Context, id int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {
+func (f launchTestClient) Check(
+	ctx context.Context,
+	id int64,
+	phones []domain.Phone,
+) (map[domain.Phone]domain.Membership, error) {
 	return f(ctx, id, phones)
 }

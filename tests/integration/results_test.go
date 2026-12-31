@@ -20,7 +20,11 @@ const resultsDBTimeout = time.Second
 
 type resultsClient func(context.Context, int64, []domain.Phone) (map[domain.Phone]domain.Membership, error)
 
-func (f resultsClient) Check(ctx context.Context, id int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error) {
+func (f resultsClient) Check(
+	ctx context.Context,
+	id int64,
+	phones []domain.Phone,
+) (map[domain.Phone]domain.Membership, error) {
 	return f(ctx, id, phones)
 }
 
@@ -38,7 +42,12 @@ func resultsFixture(t *testing.T) (*pgxpool.Pool, *postgres.Store, time.Time) {
 	return pool, postgres.New(pool, resultsDBTimeout), time.Now().UTC()
 }
 
-func resultsCheck(t *testing.T, pool *pgxpool.Pool, deadline time.Time, phones ...domain.Phone) []domain.Task {
+func resultsCheck(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	deadline time.Time,
+	phones ...domain.Phone,
+) []domain.Task {
 	t.Helper()
 	ctx := t.Context()
 	var id int64
@@ -56,7 +65,12 @@ func resultsCheck(t *testing.T, pool *pgxpool.Pool, deadline time.Time, phones .
 	return tasks
 }
 
-func resultsStatus(t *testing.T, pool *pgxpool.Pool, advertiserID int64, task domain.Task) domain.TaskStatus {
+func resultsStatus(
+	t *testing.T,
+	pool *pgxpool.Pool,
+	advertiserID int64,
+	task domain.Task,
+) domain.TaskStatus {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), resultsDBTimeout)
 	defer cancel()

@@ -46,7 +46,12 @@ func checkFixture(t *testing.T) (*pgxpool.Pool, http.Handler) {
 	return db, checkAPI(db, slog.New(slog.DiscardHandler))
 }
 
-func checkHTTP(t *testing.T, handler http.Handler, method, path string, body io.Reader) *httptest.ResponseRecorder {
+func checkHTTP(
+	t *testing.T,
+	handler http.Handler,
+	method, path string,
+	body io.Reader,
+) *httptest.ResponseRecorder {
 	t.Helper()
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequestWithContext(t.Context(), method, path, body))

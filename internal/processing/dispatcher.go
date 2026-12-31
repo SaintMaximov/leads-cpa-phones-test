@@ -21,7 +21,12 @@ type Dispatcher struct {
 	log           *slog.Logger
 }
 
-func NewDispatcher(reserve ReserveFunc, process ProcessFunc, maxWorkers, perAdvertiser int, log *slog.Logger) *Dispatcher {
+func NewDispatcher(
+	reserve ReserveFunc,
+	process ProcessFunc,
+	maxWorkers, perAdvertiser int,
+	log *slog.Logger,
+) *Dispatcher {
 	return &Dispatcher{reserve: reserve, process: process, maxWorkers: maxWorkers, perAdvertiser: perAdvertiser, log: log}
 }
 
@@ -81,7 +86,11 @@ func (d *Dispatcher) excludedAdvertisers(excluded []int64, counts map[int64]int)
 	return excluded
 }
 
-func (d *Dispatcher) pollBatch(stop, execute context.Context, cursor int64, excluded []int64) *domain.Batch {
+func (d *Dispatcher) pollBatch(
+	stop, execute context.Context,
+	cursor int64,
+	excluded []int64,
+) *domain.Batch {
 	batch, err := d.reserve(execute, cursor, excluded)
 	if err == nil && batch != nil {
 		return batch
@@ -97,7 +106,11 @@ func (d *Dispatcher) pollBatch(stop, execute context.Context, cursor int64, excl
 	return nil
 }
 
-func (d *Dispatcher) runBatch(execute context.Context, batch *domain.Batch, completed chan<- int64) {
+func (d *Dispatcher) runBatch(
+	execute context.Context,
+	batch *domain.Batch,
+	completed chan<- int64,
+) {
 	defer func() { completed <- batch.AdvertiserID }()
 	if err := d.process(execute, *batch); err != nil && execute.Err() == nil {
 		d.log.Error("batch processing failed", "advertiser_id", batch.AdvertiserID, "batch_size", len(batch.Tasks))

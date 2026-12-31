@@ -17,7 +17,11 @@ type ResultStore interface {
 }
 
 type AdvertiserClient interface {
-	Check(ctx context.Context, advertiserID int64, phones []domain.Phone) (map[domain.Phone]domain.Membership, error)
+	Check(
+		ctx context.Context,
+		advertiserID int64,
+		phones []domain.Phone,
+	) (map[domain.Phone]domain.Membership, error)
 }
 
 type Worker struct {
@@ -29,7 +33,13 @@ type Worker struct {
 	logger    *slog.Logger
 }
 
-func NewWorker(store ResultStore, client AdvertiserClient, timeout, dbTimeout time.Duration, dbConcurrency int, logger *slog.Logger) *Worker {
+func NewWorker(
+	store ResultStore,
+	client AdvertiserClient,
+	timeout, dbTimeout time.Duration,
+	dbConcurrency int,
+	logger *slog.Logger,
+) *Worker {
 	return &Worker{store: store, client: client, timeout: timeout, dbTimeout: dbTimeout, dbSlots: make(chan struct{}, dbConcurrency), logger: logger}
 }
 
@@ -97,7 +107,12 @@ func (w *Worker) check(ctx context.Context, batch *domain.Batch) {
 	}
 }
 
-func (w *Worker) finishCheck(ctx context.Context, batch *domain.Batch, results map[domain.Phone]domain.Membership, err error) {
+func (w *Worker) finishCheck(
+	ctx context.Context,
+	batch *domain.Batch,
+	results map[domain.Phone]domain.Membership,
+	err error,
+) {
 	if err == nil {
 		if batch.ApplyResults(results) {
 			w.logger.WarnContext(ctx, "advertiser returned incomplete results", "advertiser_id", batch.AdvertiserID)

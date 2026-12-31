@@ -12,7 +12,11 @@ import (
 
 // DispatchStore contains the operations performed in one reservation transaction.
 type DispatchStore interface {
-	LockDispatchCandidate(ctx context.Context, after int64, excluded []int64) (domain.Advertiser, bool, error)
+	LockDispatchCandidate(
+		ctx context.Context,
+		after int64,
+		excluded []int64,
+	) (domain.Advertiser, bool, error)
 	LoadQuotas(ctx context.Context, id int64) ([]domain.Quota, error)
 	// PendingTasks supplies each task's check deadline in LaunchDeadlineAt.
 	PendingTasks(ctx context.Context, advertiserID int64, limit int) ([]domain.Task, error)
@@ -23,7 +27,13 @@ type DispatchStore interface {
 var errReservationExpired = errors.New("reservation expired before commit")
 
 // ReserveBatch returns work only after the tasks and quota spend have committed.
-func ReserveBatch(ctx context.Context, tx transaction.Manager, store DispatchStore, after int64, excluded []int64) (*domain.Batch, error) {
+func ReserveBatch(
+	ctx context.Context,
+	tx transaction.Manager,
+	store DispatchStore,
+	after int64,
+	excluded []int64,
+) (*domain.Batch, error) {
 	var batch *domain.Batch
 	err := tx.WithinTransaction(ctx, func(ctx context.Context) error {
 		var err error
@@ -39,7 +49,12 @@ func ReserveBatch(ctx context.Context, tx transaction.Manager, store DispatchSto
 	return batch, nil
 }
 
-func reserveInTransaction(ctx context.Context, store DispatchStore, after int64, excluded []int64) (*domain.Batch, error) {
+func reserveInTransaction(
+	ctx context.Context,
+	store DispatchStore,
+	after int64,
+	excluded []int64,
+) (*domain.Batch, error) {
 	advertiser, found, err := store.LockDispatchCandidate(ctx, after, excluded)
 	if err != nil {
 		return nil, fmt.Errorf("select dispatch candidate: %w", err)

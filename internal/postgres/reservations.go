@@ -9,7 +9,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *Store) LockDispatchCandidate(ctx context.Context, after int64, excluded []int64) (domain.Advertiser, bool, error) {
+func (s *Store) LockDispatchCandidate(
+	ctx context.Context,
+	after int64,
+	excluded []int64,
+) (domain.Advertiser, bool, error) {
 	// Stop at the first launchable task instead of joining the entire pending queue.
 	const query = `
 		SELECT a.id, COALESCE(a.max_batch_size, 0)
@@ -35,7 +39,11 @@ func (s *Store) LockDispatchCandidate(ctx context.Context, after int64, excluded
 	return advertiser, err == nil, err
 }
 
-func (s *Store) PendingTasks(ctx context.Context, advertiserID int64, limit int) ([]domain.Task, error) {
+func (s *Store) PendingTasks(
+	ctx context.Context,
+	advertiserID int64,
+	limit int,
+) ([]domain.Task, error) {
 	const query = `
 		SELECT t.check_id, t.phone_position, c.deadline_at, p.phone
 		FROM check_tasks t

@@ -7,7 +7,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *Store) LockExpiredChecks(ctx context.Context, retention time.Duration, limit int) ([]int64, error) {
+func (s *Store) LockExpiredChecks(
+	ctx context.Context,
+	retention time.Duration,
+	limit int,
+) ([]int64, error) {
 	rows, err := s.DB(ctx).Query(ctx, `
 		SELECT c.id FROM checks c
 		WHERE c.created_at <= $1

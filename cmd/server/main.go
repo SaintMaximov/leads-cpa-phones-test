@@ -75,7 +75,12 @@ func run(stop context.Context, cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
-func maintain(admission, execute context.Context, f *processing.Finalizer, c *processing.Cleanup, log *slog.Logger) {
+func maintain(
+	admission, execute context.Context,
+	f *processing.Finalizer,
+	c *processing.Cleanup,
+	log *slog.Logger,
+) {
 	var nextCleanup time.Time
 	for admission.Err() == nil && execute.Err() == nil {
 		more, err := f.RunOnce(admission, execute)

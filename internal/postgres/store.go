@@ -19,7 +19,12 @@ func New(pool *pgxpool.Pool, timeout time.Duration) *Store {
 	return &Store{pool: pool, timeout: timeout}
 }
 
-func Open(ctx context.Context, dsn string, maxConns int32, timeout time.Duration) (*pgxpool.Pool, error) {
+func Open(
+	ctx context.Context,
+	dsn string,
+	maxConns int32,
+	timeout time.Duration,
+) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("invalid database configuration")
