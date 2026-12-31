@@ -1,6 +1,7 @@
 PROFILE ?= baseline
+GOSIGFMT := go run github.com/SaintMaximov/gosigfmt/cmd/gosigfmt@v1.0.0
 .DEFAULT_GOAL := help
-.PHONY: help up down run test test-unit test-integration lint load-test
+.PHONY: help up down run test test-unit test-integration fmt lint load-test
 
 help: ## Show commands and load profiles
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -25,7 +26,12 @@ test-unit: ## Run tests without Docker
 test-integration: ## Run PostgreSQL integration tests (Docker required)
 	go test -count=1 ./tests/integration/...
 
-lint: ## Run pinned golangci-lint
+fmt: ## Format Go files and wrap long signatures
+	go fmt ./...
+	$(GOSIGFMT) -w ./...
+
+lint: ## Check Go signatures and run golangci-lint
+	$(GOSIGFMT) -l ./...
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
 
 load-test: ## Run an isolated two-instance k6 profile (PROFILE=baseline)

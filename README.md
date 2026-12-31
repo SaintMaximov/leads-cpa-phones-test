@@ -113,6 +113,7 @@ flowchart LR
 make test-unit
 make test-integration
 make test
+make fmt
 make lint
 go test -race ./...
 make down
